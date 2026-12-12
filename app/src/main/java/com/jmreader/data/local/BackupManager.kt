@@ -2,6 +2,8 @@ package com.jmreader.data.local
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 /**
  * 本機備份內容。
  *
@@ -38,6 +40,21 @@ object BackupManager {
 
     fun decode(text: String): BackupData = json.decodeFromString(BackupData.serializer(), text)
 
+    fun decodeForRestore(text: String): BackupData {
+        val fields = json.parseToJsonElement(text) as? JsonObject
+        require(fields != null && fields.keys.containsAll(v1RequiredFields)) { "備份檔缺少必要欄位" }
+        return json.decodeFromJsonElement<BackupData>(fields).also { requireSupportedVersion(it.version) }
+    }
+
+    // v1 exports include every top-level field, even records with no local data.
+    private val v1RequiredFields = setOf(
+        "version", "exportedAt", "history", "blocks", "stats", "searchHistory", "progress", "bookmarks",
+    )
+
+    private fun requireSupportedVersion(version: Int) {
+        require(version == 1) { "不支援備份版本 v$version" }
+    }
+
     /** 收集當前狀態（UI 層負責把 container 裡的 store 傳進來）。 */
     fun collect(
         history: ReadingHistory,
@@ -67,7 +84,7 @@ object BackupManager {
         search: SearchHistory,
         reader: ReaderPrefs,
     ): Int {
-        require(data.version <= 1) { "備份版本過新（v${data.version}），請升級 App" }
+        requireSupportedVersion(data.version)
         history.restore(data.history)
         filter.restore(data.blocks)
         stats.restore(data.stats)

@@ -59,7 +59,6 @@ import com.jmreader.data.model.AlbumBrief
 import com.jmreader.ui.common.LocalAppContainer
 import com.jmreader.ui.common.PageResult
 import com.jmreader.ui.common.PagedList
-import com.jmreader.ui.common.rememberPagedList
 import com.jmreader.ui.components.AlbumGrid
 import com.jmreader.ui.components.CategoryChips
 import com.jmreader.ui.components.ErrorState
@@ -104,22 +103,12 @@ fun SearchScreen(
         if (id != null && id != parseJmId(state.query)) clipboardId = id
     }
 
-    // 状态类拿不到 repo：首次进入时懒创建，之后挂在 state 上，从详情返回复用同一份列表。
-    val paged = rememberPagedList(
-        state, repo, slot = { state.paged }, store = { state.paged = it }) {
-        PagedList<AlbumBrief>(
-            keyOf = { it.id },
-            fetch = { page ->
-                val result = repo.search(
-                    query = state.query.trim(),
-                    page = page,
-                    category = state.category,
-                    order = state.order,
-                )
-                PageResult(items = result.content, total = result.total)
-            },
-        )
+    // The overlay owns the active pager, so returning from detail keeps its results and scroll position.
+    // This empty pager is only used before the first submitted search.
+    val emptyPaged = remember(state) {
+        PagedList<AlbumBrief>(keyOf = { it.id }) { PageResult(emptyList(), 0) }
     }
+    val paged = state.paged ?: emptyPaged
     val albums = paged.items
 
     // 屏蔽过滤由 AlbumGrid 内部完成，这里只算计数，文案与数字语义保持不变。
@@ -127,20 +116,50 @@ fun SearchScreen(
         albums.count { ContentFilter.matches(it, blockRules) }
     }
 
-    suspend fun runSearch(reset: Boolean) {
-        if (state.query.isBlank()) return
-        if (reset) {
-            // 与原实现一致：加载中忽略重复搜索（避免两次 refresh 并发覆盖结果）。
-            if (paged.loading) return
-            // refresh() 取第 1 页并整体替换列表：切换关键词/分类/排序都从头开始。
-            paged.refresh()
-            if (paged.error == null) {
-                state.searched = true
-                searchHistory.add(state.query.trim())
-            }
-        } else {
-            paged.loadMore()
+    fun draftParameters() = SearchParameters(
+        query = state.query.trim(),
+        category = state.category,
+        order = state.order,
+    )
+
+    suspend fun runSearch(parameters: SearchParameters) {
+        if (parameters.query.isBlank()) return
+
+        // Ignore only a duplicate submission. A changed query or filter gets a new pager even while
+        // the old request is running, so the old response cannot append into the new result set.
+        val activePager = state.paged
+        if (activePager?.loading == true && state.submittedSearch?.parameters == parameters) return
+
+        val nextPager = pagedListForSearch(
+            parameters = parameters,
+            keyOf = { it.id },
+        ) { submitted, page ->
+            val result = repo.search(
+                query = submitted.query,
+                page = page,
+                category = submitted.category,
+                order = submitted.order,
+            )
+            PageResult(items = result.content, total = result.total)
         }
+        val submission = state.beginSearch(parameters, nextPager)
+        nextPager.refresh()
+        if (state.isCurrentSearch(submission) && nextPager.error == null) {
+            state.searched = true
+            searchHistory.add(parameters.query)
+        }
+    }
+
+    suspend fun submitDraftSearch() {
+        runSearch(draftParameters())
+    }
+
+    suspend fun searchWithCurrentFilters() {
+        runSearch(state.parametersForFilterChange() ?: draftParameters())
+    }
+
+    suspend fun retrySubmittedSearch() {
+        runSearch(state.parametersForRetry() ?: draftParameters())
     }
 
     LaunchedEffect(Unit) {
@@ -148,7 +167,7 @@ fun SearchScreen(
             state.started = true
             if (initialQuery.isNotBlank()) {
                 state.query = initialQuery
-                runSearch(true)
+                submitDraftSearch()
             }
         }
     }
@@ -209,7 +228,7 @@ fun SearchScreen(
                         ),
                         cursorBrush = SolidColor(IosBlue),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { scope.launch { runSearch(true) } }),
+                        keyboardActions = KeyboardActions(onSearch = { scope.launch { submitDraftSearch() } }),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -225,7 +244,7 @@ fun SearchScreen(
                 }
             }
             if (state.query.isNotBlank()) {
-                TextButton(onClick = { scope.launch { runSearch(true) } }) {
+                TextButton(onClick = { scope.launch { submitDraftSearch() } }) {
                     Text("搜尋", color = IosBlue, fontWeight = FontWeight.SemiBold)
                 }
             }
@@ -265,7 +284,7 @@ fun SearchScreen(
                 onSelect = { slug ->
                     if (slug != state.category) {
                         state.category = slug
-                        scope.launch { runSearch(true) }
+                        scope.launch { searchWithCurrentFilters() }
                     }
                 },
             )
@@ -274,7 +293,7 @@ fun SearchScreen(
                 onSelect = { value ->
                     if (value != state.order) {
                         state.order = value
-                        scope.launch { runSearch(true) }
+                        scope.launch { searchWithCurrentFilters() }
                     }
                 },
             )
@@ -288,7 +307,7 @@ fun SearchScreen(
                 paged.error != null && albums.isEmpty() -> ErrorState(
                     message = paged.error!!,
                     modifier = Modifier.align(Alignment.Center),
-                    onRetry = { scope.launch { runSearch(true) } },
+                    onRetry = { scope.launch { retrySubmittedSearch() } },
                 )
 
                 !state.searched -> Column(
@@ -335,7 +354,7 @@ fun SearchScreen(
                                             .background(IosGroupedBg)
                                             .clickable {
                                                 state.query = keyword
-                                                scope.launch { runSearch(true) }
+                                                scope.launch { submitDraftSearch() }
                                             }
                                             .padding(horizontal = 12.dp, vertical = 6.dp),
                                     ) {
@@ -375,7 +394,7 @@ fun SearchScreen(
                                                 .background(IosGroupedBg)
                                                 .clickable {
                                                     state.query = tag
-                                                    scope.launch { runSearch(true) }
+                                                    scope.launch { submitDraftSearch() }
                                                 }
                                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                                         ) {
@@ -411,7 +430,11 @@ fun SearchScreen(
                     loading = paged.loading,
                     error = paged.error,
                     hasMore = paged.hasMore,
-                    onLoadMore = { scope.launch { paged.loadMore() } },
+                    onLoadMore = {
+                        scope.launch {
+                            if (state.paged === paged) paged.loadMore()
+                        }
+                    },
                     header = {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             Text(

@@ -8,10 +8,10 @@ import com.jmreader.data.model.ComicRead
 import com.jmreader.data.model.PageImage
 
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -20,6 +20,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -35,18 +36,21 @@ import kotlinx.serialization.json.Json
  * JobScheduler 会一直不调度。这里用应用内协程队列，暂停/继续由 Job 控制；
  * 进程被杀后，下次启动会把 running/pending 的任务重置为 paused，可手动继续。
  */
-class DownloadRepository private constructor(private val context: Context) {
+class DownloadRepository internal constructor(
+    private val root: File,
+    private val scope: CoroutineScope,
+    private val comicRead: suspend (Long) -> ComicRead,
+    private val downloadBytes: suspend (String) -> ByteArray,
+) {
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private val root = File(context.filesDir, "downloads")
-
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val jobs = ConcurrentHashMap<Long, Job>()
+    // Network requests run concurrently. Ownership, disk writes and their published state
+    // share one lock so a canceled worker cannot write after pause, deletion or replacement.
+    private val stateLock = Any()
+    private val jobs = mutableMapOf<Long, Job>()
 
     /** 「下載全部」時限流：最多同時下 2 話，其餘排隊等許可。 */
     private val chapterGate = Semaphore(MAX_PARALLEL_CHAPTERS)
-
-    private val api by lazy { JmRepository.of(context) }
 
     private val _tasks = MutableStateFlow<List<DownloadTask>>(emptyList())
     val tasks: StateFlow<List<DownloadTask>> = _tasks.asStateFlow()
@@ -58,7 +62,7 @@ class DownloadRepository private constructor(private val context: Context) {
         root.listFiles().orEmpty().filter { it.isDirectory }.forEach { AtomicFile.cleanupTemp(it) }
     }
 
-    fun refresh() {
+    private fun refresh() {
         val list = runCatching {
             root.listFiles().orEmpty()
                 .mapNotNull { dir -> runCatching { readMeta(File(dir, META)) }.getOrNull() }
@@ -70,7 +74,7 @@ class DownloadRepository private constructor(private val context: Context) {
     fun get(cid: Long): DownloadTask? =
         _tasks.value.firstOrNull { it.cid == cid } ?: runCatching { readMeta(File(dir(cid), META)) }.getOrNull()
 
-    fun save(task: DownloadTask) {
+    private fun save(task: DownloadTask) {
         val updated = task.copy(updatedAt = System.currentTimeMillis())
         runCatching {
             dir(updated.cid).mkdirs()
@@ -88,7 +92,7 @@ class DownloadRepository private constructor(private val context: Context) {
         _tasks.value = next
     }
 
-    fun dir(cid: Long): File = File(root, cid.toString())
+    private fun dir(cid: Long): File = File(root, cid.toString())
 
     /** 写入走原子替换，所以「文件存在且非空」可以安全地当作该页已完成。 */
     fun pageFile(cid: Long, page: Int): File? {
@@ -96,22 +100,16 @@ class DownloadRepository private constructor(private val context: Context) {
         return if (file.exists() && file.length() > 0) file else null
     }
 
-    fun pageFileForWrite(cid: Long, page: Int): File {
-        dir(cid).mkdirs()
-        return File(dir(cid), "$page.bin")
-    }
-
-    fun delete(cid: Long) {
+    fun delete(cid: Long) = synchronized(stateLock) {
         jobs.remove(cid)?.cancel()
         dir(cid).deleteRecursively()
         refresh()
     }
 
     /** 加入下载队列；已在下载或已完成时返回 false（方便「下載全部」统计真实数量）。 */
-    fun enqueue(cid: Long, albumId: Long, title: String): Boolean {
+    fun enqueue(cid: Long, albumId: Long, title: String): Boolean = synchronized(stateLock) {
         val existing = get(cid)
-        if (existing?.isDone == true) return false
-        if (jobs[cid]?.isActive == true) return false
+        if (existing?.isDone == true || jobs[cid] != null) return@synchronized false
 
         save(
             DownloadTask(
@@ -126,17 +124,17 @@ class DownloadRepository private constructor(private val context: Context) {
             ),
         )
         start(cid, albumId, title)
-        return true
+        true
     }
 
-    fun pause(cid: Long) {
+    fun pause(cid: Long): Unit = synchronized(stateLock) {
         jobs.remove(cid)?.cancel()
-        get(cid)?.let { save(it.copy(status = DownloadTask.STATUS_PAUSED)) }
+        get(cid)?.takeUnless { it.isDone }?.let { save(it.copy(status = DownloadTask.STATUS_PAUSED)) }
     }
 
-    fun resume(cid: Long) {
-        val task = get(cid) ?: return
-        if (task.isDone || jobs[cid]?.isActive == true) return
+    fun resume(cid: Long) = synchronized(stateLock) {
+        val task = get(cid) ?: return@synchronized
+        if (task.isDone || jobs[cid] != null) return@synchronized
         save(task.copy(status = DownloadTask.STATUS_PENDING))
         start(task.cid, task.albumId, task.title)
     }
@@ -161,23 +159,42 @@ class DownloadRepository private constructor(private val context: Context) {
     }
 
     private fun start(cid: Long, albumId: Long, title: String) {
-        jobs[cid] = scope.launch {
+        val worker = scope.launch(start = CoroutineStart.LAZY) {
+            val owner = currentCoroutineContext().job
             try {
                 chapterGate.withPermit {
-                    downloadChapter(cid, albumId, title)
+                    downloadChapter(cid, albumId, title, owner)
                 }
             } catch (_: CancellationException) {
-                get(cid)?.let { save(it.copy(status = DownloadTask.STATUS_PAUSED)) }
+                finishFailedWorker(cid, owner, DownloadTask.STATUS_PAUSED)
             } catch (_: Throwable) {
-                get(cid)?.let { save(it.copy(status = DownloadTask.STATUS_FAILED)) }
-            } finally {
+                finishFailedWorker(cid, owner, DownloadTask.STATUS_FAILED)
+            }
+        }
+        jobs[cid] = worker
+        worker.invokeOnCompletion {
+            synchronized(stateLock) { if (jobs[cid] === worker) jobs.remove(cid) }
+        }
+        worker.start()
+    }
+
+    private fun finishFailedWorker(cid: Long, owner: Job, status: String) {
+        synchronized(stateLock) {
+            if (jobs[cid] === owner) {
                 jobs.remove(cid)
+                get(cid)?.let { save(it.copy(status = status)) }
             }
         }
     }
 
-    private suspend fun downloadChapter(cid: Long, albumId: Long, title: String) {
-        val comic = api.comicRead(cid)
+    private inline fun writeIfOwned(cid: Long, owner: Job, write: () -> Unit) = synchronized(stateLock) {
+        owner.ensureActive()
+        if (jobs[cid] !== owner) throw CancellationException()
+        write()
+    }
+
+    private suspend fun downloadChapter(cid: Long, albumId: Long, title: String, owner: Job) {
+        val comic = comicRead(cid)
         // 记下每页原图文件名：离线打开时要用它算分条数
         val keys = comic.images.sortedBy { it.page }.map { imageKey(it.image) }
         var task = DownloadTask(
@@ -190,21 +207,23 @@ class DownloadRepository private constructor(private val context: Context) {
             keys = keys,
             status = DownloadTask.STATUS_RUNNING,
         )
-        save(task)
+        writeIfOwned(cid, owner) { save(task) }
 
         for (page in comic.images) {
-            currentCoroutineContext().ensureActive()
+            owner.ensureActive()
             if (pageFile(cid, page.page) != null) continue
 
-            val bytes = api.downloadBytes(page.image)
-            // 先写 .tmp 再 rename：中断时不会留下被当成「已完成」的半截页文件
-            AtomicFile.writeBytes(pageFileForWrite(cid, page.page), bytes)
-
-            task = task.copy(completed = task.completed + 1)
-            save(task)
+            val bytes = downloadBytes(page.image)
+            writeIfOwned(cid, owner) {
+                AtomicFile.writeBytes(File(dir(cid), "${page.page}.bin"), bytes)
+                task = task.copy(completed = task.completed + 1)
+                save(task)
+            }
         }
 
-        save(task.copy(completed = task.totalPages, status = DownloadTask.STATUS_DONE, keys = keys))
+        writeIfOwned(cid, owner) {
+            save(task.copy(completed = task.totalPages, status = DownloadTask.STATUS_DONE))
+        }
     }
 
     private fun imageKey(url: String): String =
@@ -232,7 +251,17 @@ class DownloadRepository private constructor(private val context: Context) {
 
         fun of(context: Context): DownloadRepository =
             instance ?: synchronized(this) {
-                instance ?: DownloadRepository(context.applicationContext).also { instance = it }
+                instance ?: create(context.applicationContext).also { instance = it }
             }
+
+        private fun create(context: Context): DownloadRepository {
+            val api by lazy { JmRepository.of(context) }
+            return DownloadRepository(
+                root = File(context.filesDir, "downloads"),
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+                comicRead = { api.comicRead(it) },
+                downloadBytes = { api.downloadBytes(it) },
+            )
+        }
     }
 }

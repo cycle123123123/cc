@@ -21,6 +21,13 @@ class AuthStore(context: Context) {
     private val _member = MutableStateFlow(loadMember())
     val member: StateFlow<Member?> = _member.asStateFlow()
 
+    internal class AccountSession(val uid: String)
+
+    @Volatile
+    internal var accountSession: AccountSession? =
+        _member.value?.uid?.takeIf(String::isNotBlank)?.let(::AccountSession)
+        private set
+
     val isValid: Boolean
         get() = prefs.getLong(KEY_EXPIRY, 0) > System.currentTimeMillis() &&
             !prefs.getString(KEY_JWT, null).isNullOrBlank()
@@ -32,6 +39,7 @@ class AuthStore(context: Context) {
         get() = !prefs.getString(KEY_USER, null).isNullOrBlank() &&
             !prefs.getString(KEY_PASS, null).isNullOrBlank()
 
+    @Synchronized
     fun save(member: Member) {
         prefs.edit()
             .putString(KEY_JWT, member.jwttoken)
@@ -39,6 +47,8 @@ class AuthStore(context: Context) {
             .putString(KEY_JSON, memberJson(member))
             .putLong(KEY_EXPIRY, expiryOf(member))
             .apply()
+        val uid = member.uid.takeIf(String::isNotBlank)
+        if (accountSession?.uid != uid) accountSession = uid?.let(::AccountSession)
         _member.value = member
     }
 
@@ -76,6 +86,7 @@ class AuthStore(context: Context) {
     }
 
     /** 只清 jwt，保留记住的账号密码（用于 token 过期后的自动登录）。 */
+    @Synchronized
     fun clearMember() {
         prefs.edit()
             .remove(KEY_JWT)
@@ -83,12 +94,15 @@ class AuthStore(context: Context) {
             .remove(KEY_JSON)
             .remove(KEY_EXPIRY)
             .apply()
+        accountSession = null
         _member.value = null
     }
 
     /** 退出登录：jwt 和记住的密码都清掉。 */
+    @Synchronized
     fun clearAll() {
         prefs.edit().clear().apply()
+        accountSession = null
         _member.value = null
     }
 

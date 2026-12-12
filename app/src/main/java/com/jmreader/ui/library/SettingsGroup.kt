@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -45,6 +46,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+import com.jmreader.data.local.BackupData
+import com.jmreader.data.local.BackupManager
 import com.jmreader.ui.common.LocalAppContainer
 import com.jmreader.ui.common.rememberToaster
 import com.jmreader.ui.theme.IosBlue
@@ -78,6 +81,7 @@ internal fun SettingsGroup(
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var showThemeDialog by remember { mutableStateOf(false) }
     var showBackupDialog by remember { mutableStateOf(false) }
+    var pendingRestore by remember { mutableStateOf<BackupData?>(null) }
 
     // 备份额外状态：SAF 选择路径后异步读写，避免主线程做大文件 IO
     val exportLauncher = rememberLauncherForActivityResult(
@@ -102,19 +106,14 @@ internal fun SettingsGroup(
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            val result = runCatching {
-                val text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader()
+            runCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val text = context.contentResolver.openInputStream(uri)?.bufferedReader()
                         ?.use { it.readText() } ?: error("無法讀取備份檔")
+                    BackupManager.decodeForRestore(text)
                 }
-                container.restoreBackupJson(text)
-            }
-            toast(
-                result.fold(
-                    onSuccess = { "已恢復 $it 條數據" },
-                    onFailure = { "恢復失敗：${it.message ?: "格式不正確"}" },
-                ),
-            )
+            }.onSuccess { pendingRestore = it }
+                .onFailure { toast("恢復失敗：${it.message ?: "格式不正確"}") }
         }
     }
     Column {
@@ -201,6 +200,24 @@ internal fun SettingsGroup(
                     importLauncher.launch(arrayOf("application/json"))
                 },
                 onDismiss = { showBackupDialog = false },
+            )
+        }
+        pendingRestore?.let { backup ->
+            AlertDialog(
+                onDismissRequest = { pendingRestore = null },
+                title = { Text("恢復備份？") },
+                text = { Text("這份備份會覆蓋目前的閱讀歷史、屏蔽規則、閱讀統計、搜尋記錄、閱讀進度與書籤。") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pendingRestore = null
+                        runCatching { container.restoreBackup(backup) }
+                            .onSuccess { toast("已恢復 $it 條數據") }
+                            .onFailure { toast("恢復失敗：${it.message ?: "未知錯誤"}") }
+                    }) { Text("覆蓋並恢復") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingRestore = null }) { Text("取消") }
+                },
             )
         }
     }

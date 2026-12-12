@@ -76,7 +76,7 @@ fun LibraryScreen(
 
     // 進「我的」時順手檢查追更（6 小時一次；手動「知道了」不影響下次自動檢查）
     LaunchedEffect(member?.uid) {
-        if (member != null && container.favoriteWatch.isDue()) {
+        if (member != null) {
             container.favoriteWatch.check(repo)
         }
     }

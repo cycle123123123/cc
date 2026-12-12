@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -133,7 +134,9 @@ internal fun LibraryContent(
     val toast = rememberToaster()
 
     // 追更提醒（只查韓漫連載），數字來自本地緩存
-    val watchSnapshot by container.favoriteWatch.snapshot.collectAsState()
+    val watchSnapshot = key(member.uid) {
+        container.favoriteWatch.snapshot(member.uid).collectAsState().value
+    }
     val readingHistory = container.readingHistory
     val localHistory by readingHistory.history.collectAsState()
     var showClearHistory by state.showClearHistory
@@ -210,10 +213,10 @@ internal fun LibraryContent(
                     WatchUpdatesCard(
                         updates = watchSnapshot.updates,
                         onOpen = { id ->
-                            container.favoriteWatch.acknowledge(id)
+                            container.favoriteWatch.acknowledge(member.uid, id)
                             onOpen(id)
                         },
-                        onDismiss = { container.favoriteWatch.clearUpdates() },
+                        onDismiss = { container.favoriteWatch.clearUpdates(member.uid) },
                     )
                 }
             }

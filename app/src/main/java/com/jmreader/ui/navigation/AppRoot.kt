@@ -63,7 +63,10 @@ fun AppRoot(repo: JmRepository) {
     val scope = rememberCoroutineScope()
     val container = LocalAppContainer.current
     // 「我的」底栏小红点：只在有追更提醒时亮
-    val watchCount by container.favoriteWatch.snapshot.collectAsState()
+    val member by repo.auth.member.collectAsState()
+    val pendingWatchCount = member?.uid?.let { uid ->
+        key(uid) { container.favoriteWatch.snapshot(uid).collectAsState().value.pendingCount }
+    } ?: 0
     val toaster = rememberToaster()
 
     // 应用内更新：启动时查一次（6 小时内不重复查）
@@ -166,7 +169,7 @@ fun AppRoot(repo: JmRepository) {
                 selected = tab,
                 onSelect = { tab = it },
                 source = backdrop,
-                meBadge = watchCount.pendingCount > 0,
+                meBadge = pendingWatchCount > 0,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }

@@ -62,11 +62,11 @@ internal fun VerticalPage(
     onDoubleTap: (Offset) -> Unit,
     onLongPress: (Bitmap) -> Unit,
 ) {
-    var bitmap by remember(page) { mutableStateOf(store.cached(page)) }
-    var failed by remember(page) { mutableStateOf(false) }
-    var reloadKey by remember(page) { mutableIntStateOf(0) }
+    var bitmap by remember(store, page, url) { mutableStateOf(store.cached(page)) }
+    var failed by remember(store, page, url) { mutableStateOf(false) }
+    var reloadKey by remember(store, page, url) { mutableIntStateOf(0) }
 
-    LaunchedEffect(page, url, reloadKey) {
+    LaunchedEffect(store, page, url, reloadKey) {
         if (bitmap != null) return@LaunchedEffect
         failed = false
         val loaded = store.load(url, page)
@@ -117,11 +117,11 @@ internal fun HorizontalPage(
     animate: Boolean,
     pageOffset: Float,
 ) {
-    var bitmap by remember(page) { mutableStateOf(store.cached(page)) }
-    var failed by remember(page) { mutableStateOf(false) }
-    var reloadKey by remember(page) { mutableIntStateOf(0) }
+    var bitmap by remember(store, page, url) { mutableStateOf(store.cached(page)) }
+    var failed by remember(store, page, url) { mutableStateOf(false) }
+    var reloadKey by remember(store, page, url) { mutableIntStateOf(0) }
 
-    LaunchedEffect(page, url, reloadKey) {
+    LaunchedEffect(store, page, url, reloadKey) {
         if (bitmap != null) return@LaunchedEffect
         failed = false
         val loaded = store.load(url, page)

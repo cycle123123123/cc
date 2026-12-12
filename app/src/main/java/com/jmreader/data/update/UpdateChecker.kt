@@ -2,6 +2,10 @@ package com.jmreader.data.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.content.pm.Signature
+import android.os.Build
 
 import androidx.core.content.FileProvider
 
@@ -12,7 +16,9 @@ import java.io.File
 import java.io.IOException
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -146,25 +152,29 @@ class UpdateChecker private constructor(
      * 下载 APK 到 cache/update。
      * 直连 GitHub 失败时依次尝试几个公共加速镜像（国内网络常见连不上 github.com）。
      */
-    suspend fun download(url: String, onProgress: (Int) -> Unit = {}): File = withContext(Dispatchers.IO) {
+    private suspend fun download(url: String, onProgress: (Int) -> Unit): File = withContext(Dispatchers.IO) {
         var lastError: Throwable? = null
+        val dir = File(appContext.cacheDir, "update").apply { mkdirs() }
         for (prefix in DOWNLOAD_PREFIXES) {
+            val target = File.createTempFile("jmreader-", ".apk", dir)
+            var verified = false
             try {
-                return@withContext downloadFrom(prefix + url, onProgress)
+                downloadFrom(prefix + url, target, onProgress)
+                verifyUpdate(target)
+                verified = true
+                return@withContext target
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 lastError = e
+            } finally {
+                if (!verified) target.delete()
             }
         }
         throw (lastError as? IOException) ?: IOException(lastError?.message ?: "下載失敗")
     }
 
-    private fun downloadFrom(url: String, onProgress: (Int) -> Unit): File {
-        val dir = File(appContext.cacheDir, "update").apply { mkdirs() }
-        val target = File(dir, APK_NAME)
-        if (target.exists()) target.delete()
-
+    private fun downloadFrom(url: String, target: File, onProgress: (Int) -> Unit) {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", "JMReader")
@@ -194,11 +204,45 @@ class UpdateChecker private constructor(
                 }
             }
         }
-        return target
     }
 
+    /** 下载并验证后优先尝试静默安装，失败则使用系统安装器。 */
+    suspend fun installUpdate(url: String, onProgress: (Int) -> Unit = {}) {
+        val file = download(url, onProgress)
+        if (tryRootInstall(file)) {
+            withContext(Dispatchers.IO) { file.delete() }
+        } else {
+            withContext(Dispatchers.Main) { install(file) }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun verifyUpdate(file: File) {
+        val pm = appContext.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= 28) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+        val installed = pm.getPackageInfo(appContext.packageName, flags)
+        val candidate = pm.getPackageArchiveInfo(file.absolutePath, flags)
+            ?: throw IOException("無法讀取安裝包")
+        val expected = packageSigners(installed)
+        if (!matchesInstalledIdentity(appContext.packageName, expected, candidate.packageName, packageSigners(candidate))) {
+            throw IOException("安裝包的套件名稱或簽章與目前版本不符")
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun packageSigners(info: PackageInfo): Set<Signature> =
+        if (Build.VERSION.SDK_INT >= 28) {
+            info.signingInfo?.apkContentsSigners.orEmpty().toSet()
+        } else {
+            info.signatures.orEmpty().toSet()
+        }
+
     /** 拉起系统安装器（需要用户允许「安装未知应用」）。 */
-    fun install(file: File) {
+    private fun install(file: File) {
         val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", file)
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
@@ -211,27 +255,21 @@ class UpdateChecker private constructor(
      * 有 root 时静默安装（su + pm install）。
      * 首次会弹 Magisk/SuperSU 授权框；失败返回 false，由调用方回退到系统安装器。
      */
-    fun tryRootInstall(file: File): Boolean {
-        val tmp = "/data/local/tmp/jmreader-update.apk"
-        val copy = runSu("cp \"${file.absolutePath}\" $tmp && chmod 644 $tmp") ?: return false
-        if (copy.first != 0) return false
-        val install = runSu("pm install -r $tmp", timeoutSeconds = 120) ?: return false
-        runSu("rm -f $tmp")
-        return install.second.contains("Success", ignoreCase = true)
-    }
-
-    /** @return (退出码, 输出)；su 不可用/超时返回 null */
-    private fun runSu(command: String, timeoutSeconds: Long = 60): Pair<Int, String>? = runCatching {
-        val process = ProcessBuilder("su", "-c", command)
-            .redirectErrorStream(true)
-            .start()
-        val output = process.inputStream.bufferedReader().readText()
-        if (!process.waitFor(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)) {
-            process.destroy()
-            return null
+    private suspend fun tryRootInstall(file: File): Boolean = withContext(Dispatchers.IO) {
+        val path = "'" + file.absolutePath.replace("'", "'\"'\"'") + "'"
+        // Stream the already-verified APK from private storage through stdin.
+        val command = "exec pm install -r -S ${file.length()} - < $path >/dev/null 2>&1"
+        val process = try {
+            ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
+        } catch (_: IOException) {
+            return@withContext false
         }
-        process.exitValue() to output
-    }.getOrNull()
+        try {
+            withTimeoutOrNull(120_000) { runInterruptible { process.waitFor() == 0 } } ?: false
+        } finally {
+            process.destroy()
+        }
+    }
 
     companion object {
         private const val API_URL = "https://api.github.com/repos/cycle123123123/cc/releases/latest"
@@ -253,6 +291,14 @@ class UpdateChecker private constructor(
 
         @Volatile
         private var instance: UpdateChecker? = null
+
+        internal fun <T> matchesInstalledIdentity(
+            installedPackage: String,
+            installedSigners: Set<T>,
+            archivePackage: String,
+            archiveSigners: Set<T>,
+        ): Boolean = archivePackage == installedPackage &&
+            installedSigners.isNotEmpty() && archiveSigners == installedSigners
 
         fun of(context: Context): UpdateChecker =
             instance ?: synchronized(this) {

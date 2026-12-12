@@ -50,15 +50,12 @@ class ReaderPrefs private constructor(context: Context) {
      * 旧版本用 `bookmarks_$cid` 存逗号分隔的多值，读取时兼容并只取最后一个。
      */
     fun bookmark(cid: Long): Int? {
-        if (prefs.contains("bookmark_$cid")) {
-            val page = prefs.getInt("bookmark_$cid", -1)
-            return page.takeIf { it >= 0 }
-        }
-        val legacy = prefs.getString("bookmarks_$cid", null) ?: return null
-        return legacy.split(",")
-            .mapNotNull { it.trim().toIntOrNull() }
-            .lastOrNull()
-            ?.takeIf { it >= 0 }
+        val key = "bookmark_$cid"
+        return resolveBookmark(
+            explicitPresent = prefs.contains(key),
+            explicitValue = prefs.getInt(key, -1),
+            legacy = prefs.getString("bookmarks_$cid", null),
+        )
     }
 
     fun saveBookmark(cid: Long, page: Int?) {
@@ -79,13 +76,19 @@ class ReaderPrefs private constructor(context: Context) {
         .toMap()
 
     /** 备份用：所有书签。 */
-    fun exportBookmarks(): Map<String, Int> = prefs.all.entries
-        .mapNotNull { (key, value) ->
-            if (!key.startsWith("bookmark_")) return@mapNotNull null
-            val cid = key.removePrefix("bookmark_").takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            (value as? Int)?.let { cid to it }
-        }
-        .toMap()
+    fun exportBookmarks(): Map<String, Int> {
+        val cids = prefs.all.keys.mapNotNull { key ->
+            when {
+                key.startsWith("bookmark_") -> key.removePrefix("bookmark_")
+                key.startsWith("bookmarks_") -> key.removePrefix("bookmarks_")
+                else -> null
+            }?.takeIf { it.isNotBlank() && it.toLongOrNull() != null }
+        }.toSet()
+
+        return cids.mapNotNull { cid ->
+            bookmark(cid.toLong())?.let { cid to it }
+        }.toMap()
+    }
 
     /** 从备份恢复进度与书签（不覆盖其它阅读设置）。 */
     fun restoreProgress(progress: Map<String, Int>, bookmarks: Map<String, Int>) {
@@ -111,6 +114,18 @@ class ReaderPrefs private constructor(context: Context) {
                 instance ?: ReaderPrefs(context.applicationContext).also { instance = it }
             }
     }
+}
+
+internal fun resolveBookmark(
+    explicitPresent: Boolean,
+    explicitValue: Int,
+    legacy: String?,
+): Int? {
+    if (explicitPresent) return explicitValue.takeIf { it >= 0 }
+    return legacy?.split(",")
+        ?.mapNotNull { it.trim().toIntOrNull() }
+        ?.lastOrNull()
+        ?.takeIf { it >= 0 }
 }
 
 /** `jmreader` 里 UI 层用到的零散配置。 */

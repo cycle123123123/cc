@@ -8,7 +8,32 @@ import androidx.compose.runtime.setValue
 import com.jmreader.data.model.AlbumBrief
 import com.jmreader.data.model.CategoryBlock
 import com.jmreader.data.model.CategoryNode
+import com.jmreader.ui.common.PageResult
 import com.jmreader.ui.common.PagedList
+
+/** Submitted search values stay fixed for every page in that search. */
+internal data class SearchParameters(
+    val query: String,
+    val category: String,
+    val order: String,
+)
+
+/** Identifies the active search so an older request cannot finish UI work for a newer one. */
+internal data class SearchSubmission(
+    val generation: Long,
+    val parameters: SearchParameters,
+)
+
+/** Creates a pager whose fetches always use the parameters captured at submission time. */
+internal fun <T> pagedListForSearch(
+    parameters: SearchParameters,
+    keyOf: (T) -> String,
+    fetch: suspend (parameters: SearchParameters, page: Int) -> PageResult<T>,
+): PagedList<T> = PagedList(
+    keyOf = keyOf,
+    fetch = { page -> fetch(parameters, page) },
+)
+
 /**
  * 搜索页与作者页共用的「按条件查作品」状态。挂在 overlay 栈的 [com.jmreader.ui.navigation.Screen.Search]
  * / [com.jmreader.ui.navigation.Screen.AuthorWorks] 上。
@@ -44,5 +69,32 @@ class AlbumQueryState {
      * 分页数据。状态类拿不到 repo，由屏幕在首次进入时懒创建并挂回这里
      * （`state.paged ?: PagedList(...).also { state.paged = it }`）。
      */
-    var paged: PagedList<AlbumBrief>? = null
+    var paged by mutableStateOf<PagedList<AlbumBrief>?>(null)
+
+    /** 最近一次提交的搜索及其分页参数，随 overlay 状态一起保留。 */
+    internal var submittedSearch by mutableStateOf<SearchSubmission?>(null)
+        private set
+
+    private var nextSearchGeneration = 0L
+
+    /** Replaces the active pager, leaving in-flight work on the previous pager detached. */
+    internal fun beginSearch(
+        parameters: SearchParameters,
+        pager: PagedList<AlbumBrief>,
+    ): SearchSubmission {
+        val submission = SearchSubmission(++nextSearchGeneration, parameters)
+        submittedSearch = submission
+        paged = pager
+        return submission
+    }
+
+    /** Keeps the last submitted keyword while applying the currently selected filters. */
+    internal fun parametersForFilterChange(): SearchParameters? =
+        submittedSearch?.parameters?.copy(category = category, order = order)
+
+    /** Retries use the original submission even when the editable keyword has changed. */
+    internal fun parametersForRetry(): SearchParameters? = submittedSearch?.parameters
+
+    internal fun isCurrentSearch(submission: SearchSubmission): Boolean =
+        submittedSearch == submission
 }

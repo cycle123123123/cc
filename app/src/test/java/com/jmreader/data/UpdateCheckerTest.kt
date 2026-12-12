@@ -50,4 +50,14 @@ class UpdateCheckerTest {
         assertTrue(UpdateChecker.isNewer("1.2", "1.1"))
         assertFalse(UpdateChecker.isNewer("1.x.2", "1.2"))
     }
+
+    @Test
+    fun `update must match both package and signer set`() {
+        val pkg = "com.jmreader"
+        assertTrue(UpdateChecker.matchesInstalledIdentity(pkg, setOf("release"), pkg, setOf("release")))
+        assertFalse(UpdateChecker.matchesInstalledIdentity(pkg, setOf("release"), "com.other", setOf("release")))
+        assertFalse(UpdateChecker.matchesInstalledIdentity(pkg, setOf("release"), pkg, setOf("debug")))
+        assertFalse(UpdateChecker.matchesInstalledIdentity(pkg, setOf("release"), pkg, setOf("release", "extra")))
+        assertFalse(UpdateChecker.matchesInstalledIdentity(pkg, emptySet<String>(), pkg, emptySet()))
+    }
 }

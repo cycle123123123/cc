@@ -1,6 +1,7 @@
 package com.jmreader.data.local
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -67,6 +68,23 @@ class BackupManagerTest {
         // 注意不能拿 "auth" 當關鍵字：屏蔽規則裡的 authors 是正常字段
         listOf("jwttoken", "password", "cookie", "AVS", "bearer").forEach { secret ->
             assertTrue("encoded backup should not contain $secret", !encoded.contains(secret, ignoreCase = true))
+        }
+    }
+
+    @Test
+    fun `restore rejects empty unrelated and partial backup files`() {
+        listOf("{}", """{"title":"unrelated"}""", """{"version":1,"history":[]}""").forEach { raw ->
+            assertThrows(IllegalArgumentException::class.java) { BackupManager.decodeForRestore(raw) }
+        }
+    }
+
+    @Test
+    fun `restore accepts complete v1 including a genuine empty backup`() {
+        listOf(sample(), BackupData()).forEach { backup ->
+            assertEquals(backup, BackupManager.decodeForRestore(BackupManager.encode(backup)))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            BackupManager.decodeForRestore(BackupManager.encode(sample().copy(version = 2)))
         }
     }
 }

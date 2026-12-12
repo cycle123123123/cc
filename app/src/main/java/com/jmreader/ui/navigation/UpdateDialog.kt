@@ -76,11 +76,7 @@ internal fun UpdateDialog(
                     onProgressChange(0)
                     scope.launch {
                         runCatching {
-                            val file = updateChecker.download(info.downloadUrl) { onProgressChange(it) }
-                            // 有 root 就静默安装，失败再走系统安装器
-                            if (!updateChecker.tryRootInstall(file)) {
-                                updateChecker.install(file)
-                            }
+                            updateChecker.installUpdate(info.downloadUrl, onProgressChange)
                         }.onFailure {
                             toast(
                                 "更新失敗：${it.message ?: "請稍後再試"}",

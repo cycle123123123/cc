@@ -2,6 +2,11 @@ package com.jmreader.data
 
 import android.content.Context
 
+import com.jmreader.data.model.AlbumBrief
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -50,18 +55,25 @@ data class WatchSnapshot(
  * `tags` 是否含「連載」，所以首次會為每本韓漫補一次詳情，之後只比對
  * `update_at` / 章節數 / 最新章節 id，不再重複拉詳情。
  */
-class FavoriteWatch private constructor(context: Context) {
-
-    private val prefs = context.applicationContext
-        .getSharedPreferences("jmreader_watch", Context.MODE_PRIVATE)
+class FavoriteWatch internal constructor(
+    private val readStored: (String) -> String?,
+    private val writeStored: (String, String) -> Unit,
+) {
     private val json = Json { ignoreUnknownKeys = true }
 
-    private val _snapshot = MutableStateFlow(load())
-    val snapshot: StateFlow<WatchSnapshot> = _snapshot.asStateFlow()
+    private class AccountWatch(initial: WatchSnapshot) {
+        val state = MutableStateFlow(initial)
+        val snapshot = state.asStateFlow()
+        var scanOwner: Any? = null
+    }
 
-    /** 自動檢查的間隔：6 小時。手動檢查不受限制。 */
-    fun isDue(now: Long = System.currentTimeMillis()): Boolean =
-        now - _snapshot.value.lastCheckAt >= CHECK_INTERVAL_MS
+    private val accounts = mutableMapOf<String, AccountWatch>()
+
+    private fun watch(uid: String): AccountWatch = synchronized(accounts) {
+        accounts.getOrPut(uid) { AccountWatch(load(uid)) }
+    }
+
+    fun snapshot(uid: String): StateFlow<WatchSnapshot> = watch(uid).snapshot
 
     /**
      * 掃描收藏並比對更新。
@@ -73,13 +85,61 @@ class FavoriteWatch private constructor(context: Context) {
         force: Boolean = false,
         detailBudget: Int = DEFAULT_DETAIL_BUDGET,
     ): WatchSnapshot {
-        val start = _snapshot.value
-        if (!force && !isDue()) return start
-        _snapshot.value = start.copy(checking = true, error = null)
+        val session = repo.auth.accountSession ?: return WatchSnapshot()
+        return checkAccount(
+            uid = session.uid,
+            owner = session,
+            isCurrentAccount = { repo.auth.accountSession === session },
+            force = force,
+            detailBudget = detailBudget,
+            favorites = { verifyAccount -> fetchFavorites(repo, verifyAccount) },
+            resolve = { brief ->
+                val aid = brief.id.toLongOrNull() ?: error("作品編號無效")
+                val detail = repo.album(aid)
+                val chapters = repo.seriesChapters(detail)
+                val latest = chapters.lastOrNull()
+                WatchItem(
+                    id = brief.id,
+                    name = brief.name,
+                    updateAt = brief.updateAt,
+                    serial = isSerial(detail.tags, chapters.size),
+                    chapterCount = chapters.size,
+                    latestCid = latest?.id ?: 0L,
+                    latestTitle = latest?.title.orEmpty(),
+                    resolved = true,
+                )
+            },
+        )
+    }
+
+    internal suspend fun checkAccount(
+        uid: String,
+        owner: Any,
+        isCurrentAccount: () -> Boolean,
+        force: Boolean,
+        detailBudget: Int,
+        favorites: suspend (() -> Unit) -> List<AlbumBrief>,
+        resolve: suspend (AlbumBrief) -> WatchItem,
+    ): WatchSnapshot {
+        val watch = watch(uid)
+        val job = currentCoroutineContext()
+        val verifyAccount = {
+            job.ensureActive()
+            if (!isCurrentAccount()) throw CancellationException("Account changed")
+        }
+        val start = synchronized(watch) {
+            verifyAccount()
+            val current = watch.state.value
+            if (watch.scanOwner === owner || (!force && System.currentTimeMillis() - current.lastCheckAt < CHECK_INTERVAL_MS)) {
+                return current
+            }
+            watch.scanOwner = owner
+            watch.state.value = current.copy(checking = true, error = null)
+            current
+        }
 
         return try {
-            val favorites = fetchFavorites(repo)
-            val hanman = favorites
+            val hanman = favorites(verifyAccount)
                 .filter { it.category?.title == HANMAN }
                 .sortedByDescending { it.updateAt }
 
@@ -96,29 +156,24 @@ class FavoriteWatch private constructor(context: Context) {
 
                 if (needDetail && budget > 0) {
                     budget--
-                    val detail = runCatching { repo.album(aid) }.getOrNull()
-                    if (detail != null) {
-                        val chapters = repo.seriesChapters(detail)
-                        val latest = chapters.lastOrNull()
-                        val serial = isSerial(detail.tags, chapters.size)
-                        val item = WatchItem(
-                            id = brief.id,
-                            name = brief.name,
-                            updateAt = brief.updateAt,
-                            serial = serial,
-                            chapterCount = chapters.size,
-                            latestCid = latest?.id ?: 0L,
-                            latestTitle = latest?.title.orEmpty(),
-                            resolved = true,
-                        )
-                        if (serial && old != null && old.resolved) {
-                            val delta = chapters.size - old.chapterCount
-                            if (delta > 0 || (latest?.id ?: 0L) != old.latestCid) {
+                    verifyAccount()
+                    val item = try {
+                        resolve(brief)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                    verifyAccount()
+                    if (item != null) {
+                        if (item.serial && old != null && old.resolved) {
+                            val delta = item.chapterCount - old.chapterCount
+                            if (delta > 0 || item.latestCid != old.latestCid) {
                                 updates += WatchUpdate(
                                     albumId = aid,
                                     name = brief.name,
                                     newChapters = delta.coerceAtLeast(0),
-                                    latestTitle = latest?.title.orEmpty(),
+                                    latestTitle = item.latestTitle,
                                 )
                             }
                         }
@@ -127,51 +182,65 @@ class FavoriteWatch private constructor(context: Context) {
                     }
                 }
 
-                next += old?.copy(name = brief.name, updateAt = brief.updateAt)
+                next += old?.copy(name = brief.name)
                     ?: WatchItem(id = brief.id, name = brief.name, updateAt = brief.updateAt)
             }
 
-            val result = WatchSnapshot(
-                items = next,
-                // 未被「知道了」的旧提醒要保留，否则 6 小时后自动检查就把它冲掉了
-                updates = (
-                    updates + start.updates.filter { old -> updates.none { it.albumId == old.albumId } }
-                    ).sortedByDescending { it.albumId },
-                lastCheckAt = System.currentTimeMillis(),
-                checking = false,
-                error = null,
-            )
-            persist(result)
-            _snapshot.value = result
-            result
-        } catch (t: Throwable) {
-            val failed = _snapshot.value.copy(checking = false, error = t.message ?: "檢查失敗")
-            _snapshot.value = failed
-            failed
+            synchronized(watch) {
+                verifyAccount()
+                val result = WatchSnapshot(
+                    items = next,
+                    updates = (
+                        updates + watch.state.value.updates.filter { old -> updates.none { it.albumId == old.albumId } }
+                        ).sortedByDescending { it.albumId },
+                    lastCheckAt = System.currentTimeMillis(),
+                )
+                persist(uid, result)
+                watch.state.value = result
+                result
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            synchronized(watch) {
+                verifyAccount()
+                watch.state.value.copy(checking = false, error = e.message ?: "檢查失敗")
+                    .also { watch.state.value = it }
+            }
+        } finally {
+            synchronized(watch) {
+                if (watch.scanOwner === owner) {
+                    watch.scanOwner = null
+                    watch.state.value = watch.state.value.copy(checking = false)
+                }
+            }
         }
     }
 
     /** 用户看過提醒後清掉，避免一直掛著。 */
-    fun clearUpdates() {
-        val current = _snapshot.value
-        if (current.updates.isEmpty()) return
-        persist(current.copy(updates = emptyList()))
-        _snapshot.value = current.copy(updates = emptyList())
-    }
+    fun clearUpdates(uid: String) = removeUpdates(uid) { true }
 
     /** 打开某一本后只清掉它自己的提醒。 */
-    fun acknowledge(albumId: Long) {
-        val current = _snapshot.value
-        val remaining = current.updates.filterNot { it.albumId == albumId }
-        if (remaining.size == current.updates.size) return
-        persist(current.copy(updates = remaining))
-        _snapshot.value = current.copy(updates = remaining)
+    fun acknowledge(uid: String, albumId: Long) = removeUpdates(uid) { it.albumId == albumId }
+
+    private fun removeUpdates(uid: String, matches: (WatchUpdate) -> Boolean) {
+        val watch = watch(uid)
+        synchronized(watch) {
+            val current = watch.state.value
+            val remaining = current.updates.filterNot(matches)
+            if (remaining.size == current.updates.size) return
+            val next = current.copy(updates = remaining)
+            persist(uid, next)
+            watch.state.value = next
+        }
     }
 
-    private suspend fun fetchFavorites(repo: JmRepository) = buildList {
+    private suspend fun fetchFavorites(repo: JmRepository, verifyAccount: () -> Unit) = buildList {
         var page = 1
         while (page <= MAX_PAGES) {
+            verifyAccount()
             val response = repo.favorites(page, "")
+            verifyAccount()
             addAll(response.list)
             val reachedEnd = response.list.isEmpty() ||
                 response.list.size < PAGE_SIZE ||
@@ -181,19 +250,19 @@ class FavoriteWatch private constructor(context: Context) {
         }
     }
 
-    private fun persist(value: WatchSnapshot) {
+    private fun persist(uid: String, value: WatchSnapshot) {
         val stored = Stored(
             items = value.items,
             updates = value.updates,
             lastCheckAt = value.lastCheckAt,
         )
         runCatching {
-            prefs.edit().putString(KEY, json.encodeToString(Stored.serializer(), stored)).apply()
+            writeStored(uid, json.encodeToString(Stored.serializer(), stored))
         }
     }
 
-    private fun load(): WatchSnapshot {
-        val raw = prefs.getString(KEY, null) ?: return WatchSnapshot()
+    private fun load(uid: String): WatchSnapshot {
+        val raw = readStored(uid) ?: return WatchSnapshot()
         val stored = runCatching { json.decodeFromString(Stored.serializer(), raw) }.getOrNull()
             ?: return WatchSnapshot()
         return WatchSnapshot(
@@ -214,7 +283,8 @@ class FavoriteWatch private constructor(context: Context) {
         /** 韓漫在接口裡的分類名。 */
         const val HANMAN = "韓漫"
 
-        private const val KEY = "watch_v1"
+        // An old unowned snapshot cannot safely be attributed to an account.
+        private const val KEY_PREFIX = "watch_v2:"
         private const val CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
         private const val DEFAULT_DETAIL_BUDGET = 30
         private const val MAX_PAGES = 12
@@ -229,7 +299,15 @@ class FavoriteWatch private constructor(context: Context) {
 
         fun of(context: Context): FavoriteWatch =
             instance ?: synchronized(this) {
-                instance ?: FavoriteWatch(context.applicationContext).also { instance = it }
+                instance ?: create(context.applicationContext).also { instance = it }
             }
+
+        private fun create(context: Context): FavoriteWatch {
+            val prefs = context.getSharedPreferences("jmreader_watch", Context.MODE_PRIVATE)
+            return FavoriteWatch(
+                readStored = { uid -> prefs.getString(KEY_PREFIX + uid, null) },
+                writeStored = { uid, value -> prefs.edit().putString(KEY_PREFIX + uid, value).apply() },
+            )
+        }
     }
 }

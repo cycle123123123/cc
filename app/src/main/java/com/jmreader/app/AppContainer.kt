@@ -7,6 +7,7 @@ import com.jmreader.data.JmRepository
 import com.jmreader.data.download.DownloadRepository
 import com.jmreader.data.local.AlbumMetaCache
 import com.jmreader.data.local.AppPrefs
+import com.jmreader.data.local.BackupData
 import com.jmreader.data.local.BackupManager
 import com.jmreader.data.local.ContentFilter
 import com.jmreader.data.local.ReaderPrefs
@@ -62,8 +63,8 @@ class AppContainer(context: Context) {
     )
 
     /** @return 恢復的條目數（歷史 + 進度 + 書籤） */
-    fun restoreBackupJson(text: String): Int = BackupManager.apply(
-        data = BackupManager.decode(text),
+    fun restoreBackup(data: BackupData): Int = BackupManager.apply(
+        data = data,
         history = readingHistory,
         filter = contentFilter,
         stats = readingStats,
