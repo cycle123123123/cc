@@ -306,4 +306,120 @@ class PagedListTest {
         assertEquals(1, errors.size)
         assertEquals("valid failure", errors.single().message)
     }
+
+    @Test
+    fun `loadMore preserves duplicate keys within new page when absent from existing items`() = runTest {
+        val list = paged(
+            mapOf(
+                1 to listOf("a", "b"),
+                2 to listOf("x", "a", "x", "y", "b", "y"),
+                3 to listOf("x", "y"),
+            ),
+            mapOf(1 to 10, 2 to 10, 3 to 10),
+        )
+
+        assertTrue(list.refresh())
+        assertTrue(list.loadMore())
+        assertEquals(listOf("a", "b", "x", "x", "y", "y"), list.items)
+        assertEquals(10, list.total)
+        assertTrue(list.hasMore)
+
+        assertTrue(list.loadMore())
+        assertEquals(listOf("a", "b", "x", "x", "y", "y"), list.items)
+        assertFalse(list.hasMore)
+    }
+
+    @Test
+    fun `loadMore skips keyOf when either existing or incoming page is empty`() = runTest {
+        var keyCalls = 0
+        val emptyFirst = PagedList<String>(
+            keyOf = {
+                keyCalls++
+                it
+            },
+            fetch = { PageResult(listOf("x", "x", "y"), total = 5) },
+        )
+        assertTrue(emptyFirst.loadMore())
+        assertEquals(listOf("x", "x", "y"), emptyFirst.items)
+        assertEquals(0, keyCalls)
+
+        val emptyNext = PagedList<String>(
+            keyOf = {
+                keyCalls++
+                it
+            },
+            fetch = { page ->
+                if (page == 1) PageResult(listOf("a", "b"), total = 5)
+                else PageResult(emptyList(), total = 5)
+            },
+        )
+        assertTrue(emptyNext.refresh())
+        keyCalls = 0
+        assertTrue(emptyNext.loadMore())
+        assertEquals(listOf("a", "b"), emptyNext.items)
+        assertFalse(emptyNext.hasMore)
+        assertEquals(0, keyCalls)
+    }
+
+    @Test
+    fun `loadMore evaluates keyOf linearly across existing and incoming items`() = runTest {
+        var keyCalls = 0
+        val existing = (0 until 200).map { "p1-$it" }
+        val overlapping = (150 until 200).map { "p1-$it" }
+        val freshWithDup = (0 until 48).map { "p2-$it" } + listOf("p2-dup", "p2-dup")
+        val page2 = overlapping + freshWithDup
+        val list = PagedList<String>(
+            keyOf = {
+                keyCalls++
+                it
+            },
+            fetch = { page ->
+                when (page) {
+                    1 -> PageResult(existing, total = 500)
+                    2 -> PageResult(page2, total = 500)
+                    else -> PageResult(emptyList(), total = 500)
+                }
+            },
+        )
+
+        assertTrue(list.refresh())
+        keyCalls = 0
+
+        assertTrue(list.loadMore())
+        assertEquals(existing + freshWithDup, list.items)
+        assertEquals(existing.size + page2.size, keyCalls)
+        assertEquals(500, list.total)
+        assertTrue(list.hasMore)
+
+        keyCalls = 0
+        assertTrue(list.loadMore())
+        assertEquals(0, keyCalls)
+        assertFalse(list.hasMore)
+    }
+
+    @Test
+    fun `loadMore preserves existing duplicates and server order when appending`() = runTest {
+        val committed = mutableListOf<Int>()
+        val list = PagedList<String>(
+            keyOf = { it },
+            fetch = { page ->
+                when (page) {
+                    1 -> PageResult(listOf("a", "a", "b"), total = 10) { committed += 1 }
+                    2 -> PageResult(listOf("z", "a", "c", "b", "z", "d"), total = 10) { committed += 2 }
+                    3 -> PageResult(listOf("c", "d"), total = 10) { committed += 3 }
+                    else -> error("unexpected page $page")
+                }
+            },
+        )
+
+        assertTrue(list.refresh())
+        assertTrue(list.loadMore())
+        assertEquals(listOf("a", "a", "b", "z", "c", "z", "d"), list.items)
+        assertTrue(list.hasMore)
+
+        assertTrue(list.loadMore())
+        assertEquals(listOf("a", "a", "b", "z", "c", "z", "d"), list.items)
+        assertFalse(list.hasMore)
+        assertEquals(listOf(1, 2, 3), committed)
+    }
 }

@@ -121,7 +121,15 @@ class PagedList<T>(
         return try {
             val result = fetch(targetPage)
             if (token != generation) return false
-            val fresh = result.items.filter { new -> items.none { keyOf(it) == keyOf(new) } }
+            val fresh = if (result.items.isEmpty() || items.isEmpty()) {
+                result.items
+            } else {
+                val existingKeys = HashSet<String>((items.size / 0.75f).toInt() + 1)
+                for (item in items) {
+                    existingKeys.add(keyOf(item))
+                }
+                result.items.filter { keyOf(it) !in existingKeys }
+            }
             items = items + fresh
             total = result.total
             hasMore = fresh.isNotEmpty() && items.size < total
