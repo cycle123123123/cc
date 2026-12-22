@@ -36,6 +36,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        val container = (application as JmApplication).container
+        // 全局托底：当前可见 reader 已在 ON_STOP 观察者补采并 flush，这里覆盖转场与其他 cid
+        container.readerPrefs.flush()
+        container.readingHistory.flush()
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (ReaderKeyBus.active && isVolumeKey(keyCode)) {
             ReaderKeyBus.emit(keyCode)

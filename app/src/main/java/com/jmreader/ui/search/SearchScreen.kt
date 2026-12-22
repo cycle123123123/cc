@@ -143,8 +143,7 @@ fun SearchScreen(
             PageResult(items = result.content, total = result.total)
         }
         val submission = state.beginSearch(parameters, nextPager)
-        nextPager.refresh()
-        if (state.isCurrentSearch(submission) && nextPager.error == null) {
+        if (nextPager.refresh() && state.isCurrentSearch(submission)) {
             state.searched = true
             searchHistory.add(parameters.query)
         }

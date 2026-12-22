@@ -46,7 +46,6 @@ import com.jmreader.data.model.userMessage
 import com.jmreader.ui.common.PageResult
 import com.jmreader.ui.common.PagedList
 import com.jmreader.ui.common.RefreshPolicy
-import com.jmreader.ui.common.rememberPagedList
 import com.jmreader.ui.components.AlbumGrid
 import com.jmreader.ui.components.ErrorState
 import com.jmreader.ui.components.IosFilterPill
@@ -70,33 +69,28 @@ internal fun CategoryTab(
     val gridState = state.gridState
     val scope = rememberCoroutineScope()
 
-    val pager = rememberPagedList(
-        repo, slot = { state.paged }, store = { state.paged = it }) {
-        PagedList<AlbumBrief>(
-            keyOf = { it.id },
-            fetch = { page ->
-                val cValue = if (subSlug.isNotBlank()) "${slug}_$subSlug" else slug
-                if (cValue.isBlank()) {
-                    PageResult(emptyList(), 0)
-                } else {
-                    val result = repo.categoryList(cValue, order, page)
-                    PageResult(result.content, result.total)
-                }
-            },
-        )
+    val emptyPaged = remember(state) {
+        PagedList<AlbumBrief>(keyOf = { it.id }) { PageResult(emptyList(), 0) }
     }
+    val pager = state.paged ?: emptyPaged
     val albums = pager.items
     val total = pager.total
     val loading = pager.loading
     val error = pager.error
 
+    suspend fun fetchCategoryPage(params: CategoryParameters, page: Int): PageResult<AlbumBrief> {
+        val cValue = params.categoryValue
+        return if (cValue.isBlank()) {
+            PageResult(emptyList(), 0)
+        } else {
+            val result = repo.categoryList(cValue, params.order, page)
+            PageResult(result.content, result.total)
+        }
+    }
+
     // 手动刷新（按钮/失败重试）：立即请求并刷新保鲜时间戳
     suspend fun refreshNow() {
-        pager.refresh()
-        if (pager.error == null) {
-            state.loadedAt = System.currentTimeMillis()
-            state.lastFilterKey = "$slug|$subSlug|$order"
-        }
+        state.refreshNow { params, page -> fetchCategoryPage(params, page) }
     }
 
     LaunchedEffect(Unit) {
@@ -135,17 +129,14 @@ internal fun CategoryTab(
     // 单纯从别的 tab 切回来不重复拉取。
     LaunchedEffect(slug, subSlug, order) {
         if (slug.isBlank()) return@LaunchedEffect
-        val key = "$slug|$subSlug|$order"
-        val stale = RefreshPolicy.isStale(
-            state.loadedAt,
-            System.currentTimeMillis(),
-            RefreshPolicy.ListTtlMs,
-        )
-        val filterChanged = state.lastFilterKey != key
-        if (!filterChanged && pager.loaded && !stale) return@LaunchedEffect
-        state.lastFilterKey = key
-        pager.refresh()
-        if (pager.error == null) state.loadedAt = System.currentTimeMillis()
+        if (state.lastSlugForSub != slug) {
+            state.lastSlugForSub = slug
+            if (subSlug.isNotEmpty()) {
+                subSlug = ""
+                return@LaunchedEffect
+            }
+        }
+        state.loadIfNeeded { params, page -> fetchCategoryPage(params, page) }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -209,7 +200,13 @@ internal fun CategoryTab(
                             IosFilterPill(
                                 selected = slug == item.slug,
                                 label = item.name,
-                                onClick = { slug = item.slug },
+                                onClick = {
+                                    if (slug != item.slug) {
+                                        slug = item.slug
+                                        state.lastSlugForSub = item.slug
+                                        subSlug = ""
+                                    }
+                                },
                             )
                         }
                     }
@@ -271,7 +268,11 @@ internal fun CategoryTab(
                     loading = loading,
                     error = error,
                     hasMore = pager.hasMore,
-                    onLoadMore = { scope.launch { pager.loadMore() } },
+                    onLoadMore = {
+                        scope.launch {
+                            if (state.paged === pager) pager.loadMore()
+                        }
+                    },
                     contentPadding = PaddingValues(start = 16.dp, top = 6.dp, end = 16.dp, bottom = BottomBarMetrics.ContentInset),
                 )
             }

@@ -24,7 +24,6 @@ import com.jmreader.data.model.AlbumBrief
 import com.jmreader.ui.common.LocalAppContainer
 import com.jmreader.ui.common.PageResult
 import com.jmreader.ui.common.PagedList
-import com.jmreader.ui.common.rememberPagedList
 import com.jmreader.ui.components.AlbumGrid
 import com.jmreader.ui.components.CategoryChips
 import com.jmreader.ui.components.ErrorState
@@ -49,16 +48,10 @@ fun AuthorWorksScreen(
     val blockRules by container.contentFilter.rules.collectAsState()
 
     // 状态类拿不到 repo：首次进入时懒创建，之后挂在 state 上，从详情返回复用同一份列表。
-    val paged = rememberPagedList(
-        state, repo, authorName, slot = { state.paged }, store = { state.paged = it }) {
-        PagedList<AlbumBrief>(
-            keyOf = { it.id },
-            fetch = { page ->
-                val result = repo.search(authorName, page, state.category, state.order)
-                PageResult(items = result.content, total = result.total)
-            },
-        )
+    val emptyPaged = remember(state) {
+        PagedList<AlbumBrief>(keyOf = { it.id }) { PageResult(emptyList(), 0) }
     }
+    val paged = state.paged ?: emptyPaged
     val albums = paged.items
 
     // 屏蔽过滤由 AlbumGrid 内部完成，这里只算计数，文案与数字语义保持不变。
@@ -66,21 +59,31 @@ fun AuthorWorksScreen(
         albums.count { ContentFilter.matches(it, blockRules) }
     }
 
-    suspend fun load(reset: Boolean) {
-        if (reset) {
-            // 与原实现一致：加载中忽略重复请求（避免两次 refresh 并发覆盖结果）。
-            if (paged.loading) return
-            // refresh() 取第 1 页并整体替换列表：切换分类/排序都从头开始。
-            paged.refresh()
-        } else {
-            paged.loadMore()
+    fun currentParameters() = SearchParameters(
+        query = authorName,
+        category = state.category,
+        order = state.order,
+    )
+
+    suspend fun runSearch(parameters: SearchParameters) {
+        val activePager = state.paged
+        if (activePager?.loading == true && state.submittedSearch?.parameters == parameters) return
+
+        val nextPager = pagedListForSearch(
+            parameters = parameters,
+            keyOf = { it.id },
+        ) { submitted, page ->
+            val result = repo.search(submitted.query, page, submitted.category, submitted.order)
+            PageResult(items = result.content, total = result.total)
         }
+        state.beginSearch(parameters, nextPager)
+        nextPager.refresh()
     }
 
     LaunchedEffect(authorName) {
         if (!state.started) {
             state.started = true
-            load(true)
+            runSearch(currentParameters())
         }
         if (state.categories.isEmpty()) {
             state.categories = loadWorkCategories(repo)
@@ -99,7 +102,7 @@ fun AuthorWorksScreen(
                     onSelect = { slug ->
                         if (slug != state.category) {
                             state.category = slug
-                            scope.launch { load(true) }
+                            scope.launch { runSearch(currentParameters()) }
                         }
                     },
                 )
@@ -108,7 +111,7 @@ fun AuthorWorksScreen(
                     onSelect = { value ->
                         if (value != state.order) {
                             state.order = value
-                            scope.launch { load(true) }
+                            scope.launch { runSearch(currentParameters()) }
                         }
                     },
                 )
@@ -121,7 +124,9 @@ fun AuthorWorksScreen(
                     paged.error != null && albums.isEmpty() -> ErrorState(
                         message = paged.error!!,
                         modifier = Modifier.align(Alignment.Center),
-                        onRetry = { scope.launch { load(true) } },
+                        onRetry = {
+                            scope.launch { runSearch(state.parametersForRetry() ?: currentParameters()) }
+                        },
                     )
 
                     albums.isEmpty() -> Text(
@@ -139,7 +144,11 @@ fun AuthorWorksScreen(
                         loading = paged.loading,
                         error = paged.error,
                         hasMore = paged.hasMore,
-                        onLoadMore = { scope.launch { paged.loadMore() } },
+                        onLoadMore = {
+                            scope.launch {
+                                if (state.paged === paged) paged.loadMore()
+                            }
+                        },
                         header = {
                             item(span = { GridItemSpan(maxLineSpan) }) {
                                 Text(

@@ -12,14 +12,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,8 +31,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+import com.jmreader.data.download.DownloadRepository
 import com.jmreader.data.download.DownloadTask
 import com.jmreader.ui.common.LocalAppContainer
+import com.jmreader.ui.common.rememberToaster
 import com.jmreader.ui.components.IosNavigationBar
 import com.jmreader.ui.theme.IosBlue
 import com.jmreader.ui.theme.IosCardWhite
@@ -38,38 +43,87 @@ import com.jmreader.ui.theme.IosGroupedBg
 import com.jmreader.ui.theme.IosHairline
 import com.jmreader.ui.theme.IosLabelPrimary
 import com.jmreader.ui.theme.IosLabelSecondary
+
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 @Composable
 fun DownloadsScreen(onBack: () -> Unit, onRead: (DownloadTask) -> Unit = {}) {
     val container = LocalAppContainer.current
     val downloads = container.downloads
-    val tasks by downloads.tasks.collectAsState()
+    val state by downloads.state.collectAsState()
+    val tasks = state.tasks
+    val scope = rememberCoroutineScope()
+    val toast = rememberToaster()
+
+    // 首次進入才觸發後台一次性掃描；未就緒前顯示讀取中，不閃假空列表
+    LaunchedEffect(downloads) { downloads.ensureInitialized() }
 
     Scaffold(
         containerColor = IosGroupedBg,
         topBar = { IosNavigationBar(title = "下載管理", onBack = onBack) },
     ) { padding ->
-        if (tasks.isEmpty()) {
-            Column(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text("沒有下載任務", color = IosLabelSecondary)
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                items(items = tasks, key = { it.cid }) { task ->
-                    DownloadRow(
-                        task = task,
-                        onPause = { downloads.pause(task.cid) },
-                        onResume = { downloads.resume(task.cid) },
-                        onDelete = { downloads.delete(task.cid) },
-                        onRead = { onRead(task) },
+        when {
+            !state.initialized && tasks.isEmpty() -> {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(padding),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    CircularProgressIndicator(color = IosBlue)
+                    Text(
+                        text = "讀取下載列表…",
+                        color = IosLabelSecondary,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 12.dp),
                     )
+                }
+            }
+            tasks.isEmpty() -> {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(padding),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text("沒有下載任務", color = IosLabelSecondary)
+                }
+            }
+            else -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize().padding(padding),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(items = tasks, key = { it.cid }) { task ->
+                        DownloadRow(
+                            task = task,
+                            onPause = {
+                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                    ensureActive()
+                                    downloads.pause(task.cid).onFailure {
+                                        toast(it.message ?: DownloadRepository.META_WRITE_ERROR, long = true)
+                                    }
+                                }
+                            },
+                            onResume = {
+                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                    ensureActive()
+                                    downloads.resume(task.cid).onFailure {
+                                        toast(it.message ?: DownloadRepository.META_WRITE_ERROR, long = true)
+                                    }
+                                }
+                            },
+                            onDelete = {
+                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                    ensureActive()
+                                    downloads.delete(task.cid).onFailure {
+                                        toast(it.message ?: DownloadRepository.DELETE_ERROR, long = true)
+                                    }
+                                }
+                            },
+                            onRead = { onRead(task) },
+                        )
+                    }
                 }
             }
         }
@@ -109,7 +163,7 @@ private fun DownloadRow(
             Text(
                 text = "${task.completed} / ${task.totalPages}  ·  ${statusLabel(task)}",
                 fontSize = 12.sp,
-                color = IosLabelSecondary,
+                color = if (task.isFailed) MaterialTheme.colorScheme.error else IosLabelSecondary,
             )
             Row {
                 when {
@@ -130,10 +184,18 @@ private fun DownloadRow(
                 }
             }
         }
+        task.error?.let { error ->
+            Text(
+                text = error,
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
         if (!task.isDone) {
             LinearProgressIndicator(
                 progress = { task.progress },
-                color = IosBlue,
+                color = if (task.isFailed) MaterialTheme.colorScheme.error else IosBlue,
                 trackColor = IosFillGray,
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(4.dp)),
             )

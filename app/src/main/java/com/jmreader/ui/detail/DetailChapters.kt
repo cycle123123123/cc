@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -44,6 +45,7 @@ internal fun ChapterRow(
     onDownload: () -> Unit,
     isResume: Boolean = false,
     task: DownloadTask? = null,
+    downloadsReady: Boolean = true,
 ) {
     val shape = RoundedCornerShape(12.dp)
     Row(
@@ -132,6 +134,24 @@ internal fun ChapterRow(
                 modifier = Modifier.padding(horizontal = 10.dp),
             )
 
+            !downloadsReady -> IconButton(onClick = {}, enabled = false) {
+                Icon(
+                    Icons.Filled.Download,
+                    contentDescription = "讀取下載狀態中",
+                    tint = IosLabelSecondary.copy(alpha = 0.45f),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
+            task?.isFailed == true -> IconButton(onClick = onDownload) {
+                Icon(
+                    Icons.Filled.Download,
+                    contentDescription = "下載失敗，點擊重試",
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
             else -> IconButton(onClick = onDownload) {
                 Icon(
                     Icons.Filled.Download,
@@ -150,6 +170,7 @@ internal fun LazyListScope.chapterItems(
     resumeCid: Long?,
     preview: Boolean = false,
     taskByCid: Map<Long, DownloadTask> = emptyMap(),
+    downloadsReady: Boolean = true,
     onRead: (ChapterEntry) -> Unit,
     onDownload: (ChapterEntry) -> Unit,
 ) {
@@ -160,6 +181,7 @@ internal fun LazyListScope.chapterItems(
             isResume = resumeCid != null && chapter.id == resumeCid,
             onDownload = { onDownload(chapter) },
             task = taskByCid[chapter.id],
+            downloadsReady = downloadsReady,
         )
     }
 }
@@ -169,6 +191,7 @@ internal fun LazyListScope.chapterPreviewSection(
     chapters: List<ChapterEntry>,
     resumeCid: Long?,
     taskByCid: Map<Long, DownloadTask> = emptyMap(),
+    downloadsReady: Boolean = true,
     reversed: Boolean = false,
     onRead: (ChapterEntry) -> Unit,
     onDownload: (ChapterEntry) -> Unit,
@@ -200,6 +223,7 @@ internal fun LazyListScope.chapterPreviewSection(
         resumeCid = resumeCid,
         preview = true,
         taskByCid = taskByCid,
+        downloadsReady = downloadsReady,
         onRead = onRead,
         onDownload = onDownload,
     )

@@ -2,10 +2,13 @@ package com.jmreader.data.page
 
 import android.graphics.Bitmap
 
+import com.jmreader.core.runCatchingCancellable
 import com.jmreader.data.JmRepository
 import com.jmreader.data.model.ComicRead
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 import okhttp3.OkHttpClient
@@ -37,10 +40,15 @@ internal class PageRepository(
 
     /** 预取下一话的前 3 页到磁盘缓存，切话时首屏不用等。 */
     suspend fun prefetchChapter(cid: Long) = withContext(Dispatchers.IO) {
-        val comic = runCatching { comicRead(cid) }.getOrNull() ?: return@withContext
+        val comic = runCatchingCancellable { comicRead(cid) }.getOrNull() ?: return@withContext
         comic.images.take(3).forEach { page ->
+            currentCoroutineContext().ensureActive()
             if (pageCache.read(cid, page.page) == null) {
-                runCatching { pageCache.write(cid, page.page, fetchBytes(page.image)) }
+                runCatchingCancellable {
+                    val bytes = fetchBytes(page.image)
+                    currentCoroutineContext().ensureActive()
+                    pageCache.write(cid, page.page, bytes)
+                }
             }
         }
     }

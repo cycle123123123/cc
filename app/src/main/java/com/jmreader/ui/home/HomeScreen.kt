@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -48,7 +49,6 @@ import androidx.compose.ui.unit.sp
 import com.jmreader.core.JmConfig
 import com.jmreader.core.runCatchingCancellable
 import com.jmreader.data.JmRepository
-import com.jmreader.data.local.AlbumMetaCache
 import com.jmreader.data.local.ContentFilter
 import com.jmreader.data.local.LastRead
 import com.jmreader.data.local.metaBadge
@@ -61,6 +61,8 @@ import com.jmreader.ui.common.RefreshPolicy
 import com.jmreader.ui.common.rememberPagedList
 import com.jmreader.ui.components.AlbumCard
 import com.jmreader.ui.components.AlbumGrid
+import com.jmreader.ui.components.BindRowAlbumMeta
+import com.jmreader.ui.components.rememberAlbumMeta
 import com.jmreader.ui.navigation.BottomBarMetrics
 import com.jmreader.ui.theme.IosGroupedBg
 import com.jmreader.ui.theme.IosLabelPrimary
@@ -94,11 +96,16 @@ fun HomeScreen(
             keyOf = { it.id },
             // latest 接口没有总数：用 Int.MAX_VALUE 占位，hasMore 只看「新页是否为空」，与原实现一致
             fetch = { page ->
-                val items = repo.latest(page)
-                if (page == 1) state.cached = emptyList()
-                PageResult(items, Int.MAX_VALUE)
+                PageResult(repo.latest(page), Int.MAX_VALUE)
             },
         )
+    }
+
+    suspend fun refreshLatest() {
+        if (pager.refresh()) {
+            state.cached = emptyList()
+            state.loadedAt = System.currentTimeMillis()
+        }
     }
     val albums = pager.items.ifEmpty { state.cached }
     val loading = pager.loading
@@ -137,8 +144,7 @@ fun HomeScreen(
                 repo.cachedLatest()?.let { state.cached = it }
             }
             launch { runCatchingCancellable { repo.optimizeHost() } }
-            pager.refresh()
-            if (pager.error == null) state.loadedAt = System.currentTimeMillis()
+            refreshLatest()
         }
     }
 
@@ -205,10 +211,12 @@ fun HomeScreen(
             onRefresh = {
                 scope.launch {
                     refreshing = true
-                    runCatchingCancellable { repo.promote() }.onSuccess { sections = it }
-                    pager.refresh()
-                    if (pager.error == null) state.loadedAt = System.currentTimeMillis()
-                    refreshing = false
+                    try {
+                        runCatchingCancellable { repo.promote() }.onSuccess { sections = it }
+                        refreshLatest()
+                    } finally {
+                        refreshing = false
+                    }
                 }
             },
             modifier = Modifier.fillMaxSize(),
@@ -224,10 +232,7 @@ fun HomeScreen(
                     Text(error, color = MaterialTheme.colorScheme.error)
                     Button(
                         onClick = {
-                            scope.launch {
-                                pager.refresh()
-                                if (pager.error == null) state.loadedAt = System.currentTimeMillis()
-                            }
+                            scope.launch { refreshLatest() }
                         },
                         shape = CircleShape,
                         modifier = Modifier.padding(top = 12.dp),
@@ -295,17 +300,22 @@ fun HomeScreen(
                                         color = IosLabelPrimary,
                                         modifier = Modifier.padding(bottom = 10.dp),
                                     )
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    val rowState = rememberLazyListState()
+                                    val visibleIds = remember(visible) {
+                                        visible.mapTo(HashSet(visible.size)) { it.id }
+                                    }
+                                    BindRowAlbumMeta(repo = repo, state = rowState, albumIds = visibleIds)
+                                    LazyRow(state = rowState, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                         items(items = visible, key = { it.id }) { album ->
+                                            val meta = rememberAlbumMeta(album.id)
                                             Box(Modifier.width(108.dp)) {
                                                 AlbumCard(
                                                     repo = repo,
                                                     album = album,
                                                     onClick = { album.id.toLongOrNull()?.let(onOpen) },
                                                     compact = true,
-                                                    badge = metaBadge(AlbumMetaCache[album.id]),
-                                                    topBadge = metaTopBadge(AlbumMetaCache[album.id]),
-                                                    onVisible = { AlbumMetaCache.request(repo, album.id) },
+                                                    badge = metaBadge(meta),
+                                                    topBadge = metaTopBadge(meta),
                                                 )
                                             }
                                         }

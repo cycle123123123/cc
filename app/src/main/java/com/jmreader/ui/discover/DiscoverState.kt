@@ -1,14 +1,18 @@
 package com.jmreader.ui.discover
 
 import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 
 import com.jmreader.data.model.AlbumBrief
 import com.jmreader.data.model.CategoryBlock
 import com.jmreader.data.model.CategoryNode
 import com.jmreader.data.model.WeekOptions
+import com.jmreader.ui.common.PageResult
 import com.jmreader.ui.common.PagedList
+import com.jmreader.ui.common.RefreshPolicy
 /**
  * 發現頁的保活狀態，掛在 [com.jmreader.ui.navigation.AppRoot] 上。
  *
@@ -24,6 +28,32 @@ class DiscoverState {
     val recommend = RecommendState()
 }
 
+/** 发起分类请求时固定的筛选条件，确保后续 loadMore 使用同一组参数。 */
+internal data class CategoryParameters(
+    val slug: String,
+    val subSlug: String,
+    val order: String,
+) {
+    val categoryValue: String
+        get() = if (subSlug.isNotBlank()) "${slug}_$subSlug" else slug
+}
+
+/** 标识当前激活的分类请求，防止旧筛选或手动刷新晚到后写回最新状态。 */
+internal data class CategorySubmission(
+    val generation: Long,
+    val parameters: CategoryParameters,
+)
+
+/** 创建绑定固定分类参数的 PagedList。 */
+internal fun <T> pagedListForCategory(
+    parameters: CategoryParameters,
+    keyOf: (T) -> String,
+    fetch: suspend (parameters: CategoryParameters, page: Int) -> PageResult<T>,
+): PagedList<T> = PagedList(
+    keyOf = keyOf,
+    fetch = { page -> fetch(parameters, page) },
+)
+
 /** 分類 tab：筛选条件 + 分页列表 + 滚动位置。 */
 class CategoryState {
     val categories = mutableStateOf<List<CategoryNode>>(emptyList())
@@ -37,16 +67,77 @@ class CategoryState {
     /** 上一次成功拉到分类树的时间。 */
     var categoriesAt: Long = 0L
 
-    var paged: PagedList<AlbumBrief>? = null
-
-    /** 上一次真正发起刷新的筛选组合（slug|subSlug|order）。 */
-    var lastFilterKey: String = ""
+    var paged by mutableStateOf<PagedList<AlbumBrief>?>(null)
 
     /** 上一次处理过「切换主分类时清空子分类」的 slug。 */
     var lastSlugForSub: String = ""
 
     /** 上一次成功刷新第一页的时间；0 表示从未加载。 */
     var loadedAt: Long = 0L
+
+    internal var submitted by mutableStateOf<CategorySubmission?>(null)
+        private set
+
+    private var nextGeneration = 0L
+
+    internal fun currentParameters(): CategoryParameters =
+        CategoryParameters(slug.value, subSlug.value, order.value)
+
+    internal fun beginFilter(
+        parameters: CategoryParameters,
+        pager: PagedList<AlbumBrief>,
+    ): CategorySubmission {
+        val submission = CategorySubmission(++nextGeneration, parameters)
+        submitted = submission
+        loadedAt = 0L
+        paged = pager
+        return submission
+    }
+
+    internal fun isCurrent(submission: CategorySubmission): Boolean =
+        submitted == submission
+
+    internal suspend fun loadIfNeeded(
+        now: () -> Long = System::currentTimeMillis,
+        fetch: suspend (CategoryParameters, Int) -> PageResult<AlbumBrief>,
+    ) {
+        val params = currentParameters()
+        if (params.slug.isBlank()) return
+        val activePager = paged
+        val activeSubmission = submitted
+        val filterChanged = activePager == null || activeSubmission?.parameters != params
+        val stale = RefreshPolicy.isStale(loadedAt, now(), RefreshPolicy.ListTtlMs)
+        if (!filterChanged && activePager!!.loaded && !stale) return
+
+        val (submission, targetPager) = if (filterChanged) {
+            val nextPager = pagedListForCategory(params, keyOf = { it.id }, fetch = fetch)
+            beginFilter(params, nextPager) to nextPager
+        } else {
+            activeSubmission!! to activePager!!
+        }
+        if (targetPager.refresh() && isCurrent(submission)) {
+            loadedAt = now()
+        }
+    }
+
+    internal suspend fun refreshNow(
+        now: () -> Long = System::currentTimeMillis,
+        fetch: suspend (CategoryParameters, Int) -> PageResult<AlbumBrief>,
+    ) {
+        val params = currentParameters()
+        if (params.slug.isBlank()) return
+        val activePager = paged
+        val activeSubmission = submitted
+        val (submission, targetPager) = if (activePager != null && activeSubmission?.parameters == params) {
+            activeSubmission to activePager
+        } else {
+            val nextPager = pagedListForCategory(params, keyOf = { it.id }, fetch = fetch)
+            beginFilter(params, nextPager) to nextPager
+        }
+        if (targetPager.refresh() && isCurrent(submission)) {
+            loadedAt = now()
+        }
+    }
 }
 
 /** 標籤 tab：静态分组，只在过期时重拉一次。 */

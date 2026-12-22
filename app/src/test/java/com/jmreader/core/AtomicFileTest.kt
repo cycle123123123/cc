@@ -32,6 +32,7 @@ class AtomicFileTest {
 
         assertArrayEquals(byteArrayOf(9), target.readBytes())
         assertFalse(File(tmp.root, "a.bin.tmp").exists())
+        assertFalse(File(tmp.root, "a.bin.bak").exists())
     }
 
     @Test
@@ -54,16 +55,68 @@ class AtomicFileTest {
     }
 
     @Test
+    fun `替换阶段失败时保留旧的完整文件且不生成 bak`() {
+        val oldContent = """{"ok":true,"completed":1}"""
+        val target = File(tmp.root, "meta.json").apply { writeText(oldContent) }
+        var stagedExists = false
+        var stagedContent: String? = null
+        var targetIntactDuringReplace = false
+
+        val thrown = runCatching {
+            AtomicFile.write(
+                target = target,
+                replace = { tmpFile, dest ->
+                    stagedExists = tmpFile.isFile
+                    stagedContent = tmpFile.readText()
+                    targetIntactDuringReplace = dest.isFile && dest.readText() == oldContent
+                    false
+                },
+            ) { it.writeText("""{"ok":false,"completed":2}""") }
+        }.exceptionOrNull()
+
+        assertTrue(thrown is IOException)
+        assertTrue(stagedExists)
+        assertEquals("""{"ok":false,"completed":2}""", stagedContent)
+        assertTrue(targetIntactDuringReplace)
+        assertEquals(oldContent, target.readText())
+        assertFalse(File(tmp.root, "meta.json.tmp").exists())
+        assertFalse(File(tmp.root, "meta.json.bak").exists())
+    }
+
+    @Test
+    fun `替换阶段抛异常时保留旧的完整文件并清理 tmp`() {
+        val oldContent = """{"ok":true}"""
+        val target = File(tmp.root, "meta.json").apply { writeText(oldContent) }
+        val boom = IOException("rename exploded")
+
+        val thrown = runCatching {
+            AtomicFile.write(
+                target = target,
+                replace = { _, _ -> throw boom },
+            ) { it.writeText("""{"ok":false}""") }
+        }.exceptionOrNull()
+
+        assertEquals(boom, thrown)
+        assertEquals(oldContent, target.readText())
+        assertFalse(File(tmp.root, "meta.json.tmp").exists())
+        assertFalse(File(tmp.root, "meta.json.bak").exists())
+    }
+
+    @Test
     fun `cleanupTemp 只删 tmp`() {
         val dir = File(tmp.root, "d").apply { mkdirs() }
         File(dir, "1.bin").writeBytes(byteArrayOf(1))
         File(dir, "1.bin.tmp").writeBytes(byteArrayOf(2))
+        File(dir, "1.bin.bak").writeBytes(byteArrayOf(3))
         File(dir, "meta.json.tmp").writeText("{}")
+        File(dir, "orphan.json.bak").writeText("""{"keep":true}""")
 
         AtomicFile.cleanupTemp(dir)
 
         assertTrue(File(dir, "1.bin").exists())
         assertFalse(File(dir, "1.bin.tmp").exists())
+        assertTrue(File(dir, "1.bin.bak").exists())
         assertFalse(File(dir, "meta.json.tmp").exists())
+        assertTrue(File(dir, "orphan.json.bak").exists())
     }
 }

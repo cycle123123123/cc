@@ -1,13 +1,20 @@
 package com.jmreader.data.page
 
+import com.jmreader.core.AtomicFile
+import com.jmreader.core.runCatchingCancellable
+
 import java.io.File
+import java.util.concurrent.locks.ReentrantLock
+
+import kotlinx.coroutines.CancellationException
+
 /**
  * 阅读页字节缓存：`cacheDir/pages/{cid}/{page}.bin`。
  *
  * 之前这个目录只写不删，看几十话就能堆到几百 MB（系统只会在空间紧张时才清 cache）。
  * 现在：
  * - 总大小超过上限时按「最久未访问」删除，读到某页会更新它的 lastModified 当作访问时间；
- * - 写入先落 `.tmp` 再改名，避免中断留下半截文件被当成缓存命中；
+ * - 写入先落同目录唯一临时文件再原子发布，避免并发互踩与先删目标造成的读空洞；
  * - 一分钟内最多扫描一次目录，避免每页都遍历文件树。
  */
 class PageCache(
@@ -19,59 +26,119 @@ class PageCache(
     @Volatile
     private var lastPruneAt = 0L
 
+    // 锁顺序固定为 pruneLock -> dirLock；publishLock 为叶子锁。
+    private val pruneLock = ReentrantLock()
+    private val dirLock = Any()
+    private val publishLock = Any()
+
     fun file(cid: Long, page: Int): File = File(dir(cid), "$page.bin")
 
-    fun read(cid: Long, page: Int): ByteArray? = runCatching {
+    fun read(cid: Long, page: Int): ByteArray? = runCatchingCancellable {
         val target = file(cid, page)
-        if (!target.exists() || target.length() <= 0L) return null
+        if (!target.isFile || target.length() <= 0L) return null
+        val bytes = target.readBytes()
+        if (bytes.isEmpty()) return null
         target.setLastModified(now())
-        target.readBytes()
+        bytes
     }.getOrNull()
 
-    fun write(cid: Long, page: Int, bytes: ByteArray): Boolean = runCatching {
-        dir(cid).mkdirs()
-        val tmp = File(dir(cid), "$page.tmp")
-        tmp.writeBytes(bytes)
-        val target = file(cid, page)
-        if (target.exists()) target.delete()
-        if (!tmp.renameTo(target)) {
-            tmp.delete()
-            return false
-        }
-        pruneIfDue()
-        true
-    }.getOrDefault(false)
+    fun write(cid: Long, page: Int, bytes: ByteArray): Boolean = writeInternal(cid, page, bytes)
 
-    fun sizeBytes(): Long = runCatching { allFiles().sumOf { it.length() } }.getOrDefault(0L)
+    internal fun writeInternal(
+        cid: Long,
+        page: Int,
+        bytes: ByteArray,
+        writeToTemp: (File, ByteArray) -> Unit = { tmp, data -> tmp.writeBytes(data) },
+        beforePublish: (File, File) -> Unit = { _, _ -> },
+        replace: (File, File) -> Boolean = AtomicFile::replaceFile,
+    ): Boolean {
+        val chapterDir = dir(cid)
+        val target = File(chapterDir, "$page.bin")
+        var tmp: File? = null
+        var published = false
+        val ok = try {
+            val staging = synchronized(dirLock) {
+                if (!chapterDir.isDirectory && !chapterDir.mkdirs()) return false
+                File.createTempFile("page-$page-", TMP_SUFFIX, chapterDir)
+            }
+            tmp = staging
+            writeToTemp(staging, bytes)
+            beforePublish(staging, target)
+            published = synchronized(publishLock) {
+                replace(staging, target)
+            }
+            published
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            false
+        } finally {
+            if (!published) {
+                tmp?.delete()
+            }
+        }
+        if (ok) {
+            pruneIfDue()
+        }
+        return ok
+    }
+
+    fun sizeBytes(): Long = runCatchingCancellable { allFiles().sumOf { it.length() } }.getOrDefault(0L)
 
     fun clear() {
-        runCatching {
-            root.deleteRecursively()
-            root.mkdirs()
+        pruneLock.lock()
+        try {
+            synchronized(dirLock) {
+                runCatchingCancellable {
+                    root.deleteRecursively()
+                    root.mkdirs()
+                }
+                lastPruneAt = 0L
+            }
+        } finally {
+            pruneLock.unlock()
         }
-        lastPruneAt = 0L
     }
 
     /** 超过上限就删到上限的 90%，避免刚好卡在边界反复扫描。 */
-    fun prune(force: Boolean = false) {
-        val at = now()
-        if (!force && at - lastPruneAt < PRUNE_INTERVAL_MS) return
-        lastPruneAt = at
+    fun prune(force: Boolean = false) = pruneInternal(force)
 
-        var total = sizeBytes()
-        if (total <= maxBytes) return
+    internal fun pruneInternal(
+        force: Boolean = false,
+        beforeRemoveEmptyDirs: () -> Unit = {},
+        afterSnapshot: (List<File>) -> Unit = {},
+    ) {
+        if (!force && !pruneLock.tryLock()) return
+        if (force) pruneLock.lock()
+        try {
+            val at = now()
+            val elapsed = at - lastPruneAt
+            if (!force && elapsed in 0 until PRUNE_INTERVAL_MS) return
+            lastPruneAt = at
 
-        val target = maxBytes * 9 / 10
-        for (file in allFiles().sortedBy { it.lastModified() }) {
-            if (total <= target) break
-            val length = file.length()
-            if (file.delete()) total -= length
+            val snapshot = allFiles().map { file ->
+                CachedFile(file = file, lastModified = file.lastModified(), length = file.length())
+            }
+            afterSnapshot(snapshot.map { it.file })
+
+            var total = snapshot.sumOf { it.length }
+            if (total <= maxBytes) return
+
+            val target = maxBytes * 9 / 10
+            for (entry in snapshot.sortedBy { it.lastModified }) {
+                if (total <= target) break
+                if (entry.file.delete()) total -= entry.length
+            }
+            beforeRemoveEmptyDirs()
+            removeEmptyDirs()
+        } finally {
+            pruneLock.unlock()
         }
-        removeEmptyDirs()
     }
 
     private fun pruneIfDue() {
-        if (now() - lastPruneAt >= PRUNE_INTERVAL_MS) prune()
+        val elapsed = now() - lastPruneAt
+        if (elapsed !in 0 until PRUNE_INTERVAL_MS) prune()
     }
 
     private fun dir(cid: Long): File = File(root, cid.toString())
@@ -82,13 +149,22 @@ class PageCache(
             .filter { it.isFile && it.name.endsWith(".bin") }
 
     private fun removeEmptyDirs() {
-        root.listFiles().orEmpty()
-            .filter { it.isDirectory && it.listFiles().orEmpty().isEmpty() }
-            .forEach { it.delete() }
+        synchronized(dirLock) {
+            root.listFiles().orEmpty()
+                .filter { it.isDirectory && it.listFiles().orEmpty().isEmpty() }
+                .forEach { it.delete() }
+        }
     }
+
+    private data class CachedFile(
+        val file: File,
+        val lastModified: Long,
+        val length: Long,
+    )
 
     companion object {
         const val DEFAULT_MAX_BYTES = 200L * 1024 * 1024
         private const val PRUNE_INTERVAL_MS = 60_000L
+        private const val TMP_SUFFIX = ".tmp"
     }
 }

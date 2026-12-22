@@ -27,7 +27,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 import com.jmreader.data.JmRepository
-import com.jmreader.data.local.AlbumMetaCache
 import com.jmreader.data.local.ContentFilter
 import com.jmreader.data.local.metaBadge
 import com.jmreader.data.local.metaTopBadge
@@ -66,6 +65,16 @@ fun AlbumGrid(
     val shown = remember(albums, rules, applyBlockFilter) {
         if (applyBlockFilter) albums.filterNot { ContentFilter.matches(it, rules) } else albums
     }
+    val shownIds = remember(shown, showMeta) {
+        if (showMeta) shown.mapTo(HashSet(shown.size)) { it.id } else emptySet()
+    }
+
+    BindGridAlbumMeta(
+        repo = repo,
+        state = state,
+        albumIds = shownIds,
+        enabled = showMeta,
+    )
 
     if (onLoadMore != null && albums.isNotEmpty()) {
         OnBottomReached(
@@ -87,14 +96,15 @@ fun AlbumGrid(
 
         items(items = shown, key = { it.id }) { album ->
             val id = album.id
+            val meta = if (showMeta) rememberAlbumMeta(id) else null
             AlbumCard(
                 repo = repo,
                 album = album,
                 onClick = { id.toLongOrNull()?.let(onOpen) },
                 onLongClick = onLongClick?.let { callback -> { callback(album) } },
-                badge = if (showMeta) metaBadge(AlbumMetaCache[id]) else null,
-                topBadge = if (showTopBadge) metaTopBadge(AlbumMetaCache[id]) else null,
-                onVisible = if (showMeta) ({ AlbumMetaCache.request(repo, id) }) else null,
+                badge = if (showMeta) metaBadge(meta) else null,
+                topBadge = if (showTopBadge) metaTopBadge(meta) else null,
+                onVisible = null,
                 compact = compact,
             )
         }

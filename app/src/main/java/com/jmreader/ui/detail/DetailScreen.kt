@@ -26,8 +26,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 import com.jmreader.data.JmRepository
+import com.jmreader.data.download.BatchEnqueueResult
+import com.jmreader.data.download.EnqueueResult
 import com.jmreader.data.model.userMessage
 import com.jmreader.ui.common.LocalAppContainer
+import com.jmreader.ui.common.Toaster
 import com.jmreader.ui.common.rememberToaster
 import com.jmreader.ui.components.ErrorState
 import com.jmreader.ui.components.IosNavigationBar
@@ -36,6 +39,8 @@ import com.jmreader.ui.theme.IosBlue
 import com.jmreader.ui.theme.IosGroupedBg
 import com.jmreader.ui.theme.IosLabelSecondary
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 @Composable
 fun DetailScreen(
@@ -57,9 +62,11 @@ fun DetailScreen(
     var reloadKey by remember { mutableIntStateOf(0) }
     var chaptersReversed by remember(albumId) { mutableStateOf(false) }
 
-    // 章节行实时联动下载状态（已下载 / 下载中）
-    val downloadTasks by container.downloads.tasks.collectAsState()
-    val taskByCid = remember(downloadTasks) { downloadTasks.associateBy { it.cid } }
+    // 章节行实时联动下载状态（已下载 / 下载中）；首次进入触发后台一次性初始化
+    val downloadState by container.downloads.state.collectAsState()
+    val downloadsReady = downloadState.initialized
+    val taskByCid = remember(downloadState.tasks) { downloadState.tasks.associateBy { it.cid } }
+    LaunchedEffect(container.downloads) { container.downloads.ensureInitialized() }
 
     val detail = state.detail
     val chapters = state.chapters
@@ -140,8 +147,10 @@ fun DetailScreen(
                                 }
                             },
                             onDownloadFirst = {
-                                state.enqueueDownloadFirst()
-                                toast("已加入下載")
+                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                    ensureActive()
+                                    showEnqueueToast(toast, state.enqueueDownloadFirst())
+                                }
                             },
                             onOpenAuthor = onOpenAuthor,
                             onFavorite = {
@@ -192,16 +201,21 @@ fun DetailScreen(
                                 chapters = displayChapters,
                                 resumeCid = resume?.cid,
                                 taskByCid = taskByCid,
+                                downloadsReady = downloadsReady,
                                 reversed = chaptersReversed,
                                 onRead = { chapter -> onRead(chapter.id, chapter.title) },
                                 onToggleOrder = { chaptersReversed = !chaptersReversed },
                                 onDownloadAll = {
-                                    val count = state.enqueueAllDownloads()
-                                    toast(if (count > 0) "已加入 $count 話下載" else "沒有可下載的章節")
+                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                        ensureActive()
+                                        showBatchEnqueueToast(toast, state.enqueueAllDownloads(), "沒有可下載的章節")
+                                    }
                                 },
                                 onDownload = { chapter ->
-                                    state.enqueueDownload(chapter)
-                                    toast("已加入下載")
+                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                        ensureActive()
+                                        showEnqueueToast(toast, state.enqueueDownload(chapter))
+                                    }
                                 },
                                 onViewAll = { detailTab = catalogIndex },
                             )
@@ -237,8 +251,10 @@ fun DetailScreen(
                                     }
                                     TextButton(
                                         onClick = {
-                                            val count = state.enqueueAllDownloads()
-                                            toast(if (count > 0) "已加入 $count 話下載" else "章節已全部下載或排隊中")
+                                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                                ensureActive()
+                                                showBatchEnqueueToast(toast, state.enqueueAllDownloads(), "章節已全部下載或排隊中")
+                                            }
                                         },
                                     ) {
                                         Text("下載全部", color = IosBlue, fontSize = 12.sp)
@@ -250,10 +266,13 @@ fun DetailScreen(
                             chapters = displayChapters,
                             resumeCid = resume?.cid,
                             taskByCid = taskByCid,
+                            downloadsReady = downloadsReady,
                             onRead = { chapter -> onRead(chapter.id, chapter.title) },
                             onDownload = { chapter ->
-                                state.enqueueDownload(chapter)
-                                toast("已加入下載")
+                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                    ensureActive()
+                                    showEnqueueToast(toast, state.enqueueDownload(chapter))
+                                }
                             },
                         )
                     }
@@ -306,5 +325,28 @@ fun DetailScreen(
                 }
             }
         }
+    }
+}
+
+private fun showEnqueueToast(toast: Toaster, result: EnqueueResult) {
+    when (result) {
+        EnqueueResult.Added -> toast("已加入下載")
+        EnqueueResult.AlreadyExists -> toast("已在下載或已完成")
+        is EnqueueResult.Failed -> toast("加入下載失敗：${result.message}", long = true)
+    }
+}
+
+private fun showBatchEnqueueToast(toast: Toaster, result: BatchEnqueueResult, emptyMessage: String) {
+    when {
+        result.failed == 0 && result.added > 0 -> toast("已加入 ${result.added} 話下載")
+        result.failed == 0 -> toast(emptyMessage)
+        result.added == 0 -> toast(
+            "加入下載失敗（${result.failed} 話）：${result.errorMessage ?: "請稍後重試"}",
+            long = true,
+        )
+        else -> toast(
+            "已加入 ${result.added} 話，${result.failed} 話失敗：${result.errorMessage ?: "請稍後重試"}",
+            long = true,
+        )
     }
 }

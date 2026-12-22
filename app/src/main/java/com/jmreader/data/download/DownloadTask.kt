@@ -14,10 +14,13 @@ data class DownloadTask(
     val keys: List<String> = emptyList(),
     val status: String = STATUS_PENDING,
     val updatedAt: Long = 0,
+    /** 可选的失败原因（仅用于展示与排查）；旧版 meta.json 缺省为 null。 */
+    val error: String? = null,
 ) {
     val isRunning: Boolean get() = status == STATUS_RUNNING
     val isDone: Boolean get() = status == STATUS_DONE
     val isPaused: Boolean get() = status == STATUS_PAUSED
+    val isFailed: Boolean get() = status == STATUS_FAILED
     val progress: Float get() = if (totalPages <= 0) 0f else completed.toFloat() / totalPages
 
     companion object {

@@ -11,7 +11,15 @@ import com.jmreader.data.model.userMessage
 
 import kotlinx.coroutines.CancellationException
 /** 一页数据：列表 + 总数（部分接口没有总数，用 [Int.MAX_VALUE] 占位）。 */
-data class PageResult<T>(val items: List<T>, val total: Int)
+data class PageResult<T>(val items: List<T>, val total: Int) {
+    internal var onCommit: (() -> Unit)? = null
+        private set
+
+    /** 附带仅在当前请求代次仍有效时才执行的提交副作用。 */
+    constructor(items: List<T>, total: Int, onCommit: (() -> Unit)?) : this(items, total) {
+        this.onCommit = onCommit
+    }
+}
 
 /**
  * 懒创建 PagedList 并回挂到状态类：首次进入某屏时创建，之后复用同一份列表。
@@ -38,6 +46,7 @@ fun <T> rememberPagedList(
  */
 class PagedList<T>(
     private val keyOf: (T) -> String,
+    private val onError: ((Throwable) -> Unit)? = null,
     private val fetch: suspend (page: Int) -> PageResult<T>,
 ) {
 
@@ -60,53 +69,77 @@ class PagedList<T>(
         private set
 
     private var page = 1
+    private var generation = 0L
 
     /** 清空（切换筛选条件时用），下一次 [refresh] 从第 1 页重新来。 */
     fun reset() {
+        generation++
         items = emptyList()
         total = 0
         page = 1
         hasMore = true
         loaded = false
         error = null
+        loading = false
     }
 
-    suspend fun refresh() {
+    suspend fun refresh(): Boolean {
+        val token = ++generation
         loading = true
         error = null
-        try {
+        return try {
             val result = fetch(1)
+            if (token != generation) return false
             items = result.items
             total = result.total
             page = 2
             hasMore = items.isNotEmpty() && items.size < total
             loaded = true
+            result.onCommit?.invoke()
+            true
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            error = t.userMessage()
+            if (token == generation) {
+                error = t.userMessage()
+                onError?.invoke(t)
+            }
+            false
         } finally {
-            loading = false
+            if (token == generation) {
+                loading = false
+            }
         }
     }
 
-    suspend fun loadMore() {
-        if (loading || !hasMore) return
+    suspend fun loadMore(): Boolean {
+        if (loading || !hasMore) return false
+        val token = ++generation
+        val targetPage = page
         loading = true
         error = null
-        try {
-            val result = fetch(page)
+        return try {
+            val result = fetch(targetPage)
+            if (token != generation) return false
             val fresh = result.items.filter { new -> items.none { keyOf(it) == keyOf(new) } }
             items = items + fresh
             total = result.total
             hasMore = fresh.isNotEmpty() && items.size < total
-            page += 1
+            page = targetPage + 1
+            result.onCommit?.invoke()
+            true
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            error = t.userMessage()
+            if (token == generation) {
+                error = t.userMessage()
+                onError?.invoke(t)
+            }
+            false
         } finally {
-            loading = false
+            if (token == generation) {
+                loading = false
+            }
         }
     }
 }

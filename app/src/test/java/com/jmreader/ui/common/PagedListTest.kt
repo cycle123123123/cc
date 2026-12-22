@@ -1,5 +1,8 @@
 package com.jmreader.ui.common
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -108,5 +111,199 @@ class PagedListTest {
 
         assertEquals(listOf("a"), list.items)
         assertFalse(list.loading)
+    }
+
+    @Test
+    fun `late page 2 from loadMore cannot overwrite refresh or advance next page`() = runTest {
+        val page2Gate = CompletableDeferred<PageResult<String>>()
+        val requestedPages = mutableListOf<Int>()
+        var round = 1
+        val list = PagedList<String>(
+            keyOf = { it },
+            fetch = { page ->
+                requestedPages += page
+                when {
+                    round == 1 && page == 1 -> PageResult(listOf("old-1"), total = 5)
+                    round == 1 && page == 2 -> page2Gate.await()
+                    round == 2 && page == 1 -> PageResult(listOf("new-1"), total = 5)
+                    round == 2 && page == 2 -> PageResult(listOf("new-2"), total = 5)
+                    else -> error("unexpected page $page in round $round")
+                }
+            },
+        )
+
+        assertTrue(list.refresh())
+        val staleLoadMore = async(start = CoroutineStart.UNDISPATCHED) { list.loadMore() }
+        assertTrue(list.loading)
+
+        round = 2
+        assertTrue(list.refresh())
+        assertEquals(listOf("new-1"), list.items)
+        assertFalse(list.loading)
+
+        // 旧第 2 页迟到：不得写入 items、不得推进页码
+        page2Gate.complete(PageResult(listOf("old-2"), total = 99))
+        assertFalse(staleLoadMore.await())
+
+        assertEquals(listOf("new-1"), list.items)
+        assertEquals(5, list.total)
+        assertNull(list.error)
+        assertFalse(list.loading)
+
+        // 下一次 loadMore 必须仍请求第 2 页，而不是第 3 页
+        assertTrue(list.loadMore())
+        assertEquals(listOf(1, 2, 1, 2), requestedPages)
+        assertEquals(listOf("new-1", "new-2"), list.items)
+    }
+
+    @Test
+    fun `late page 2 failure cannot overwrite fresh list or clear ongoing refresh loading`() = runTest {
+        val page2Gate = CompletableDeferred<PageResult<String>>()
+        val refreshGate = CompletableDeferred<PageResult<String>>()
+        var round = 1
+        val list = PagedList<String>(
+            keyOf = { it },
+            fetch = { page ->
+                when {
+                    round == 1 && page == 1 -> PageResult(listOf("old-1"), total = 4)
+                    round == 1 && page == 2 -> page2Gate.await()
+                    round == 2 && page == 1 -> refreshGate.await()
+                    else -> PageResult(listOf("new-2"), total = 4)
+                }
+            },
+        )
+
+        assertTrue(list.refresh())
+        val staleLoadMore = async(start = CoroutineStart.UNDISPATCHED) { list.loadMore() }
+
+        round = 2
+        val freshRefresh = async(start = CoroutineStart.UNDISPATCHED) { list.refresh() }
+        assertTrue(list.loading)
+
+        // 旧第 2 页在刷新结束前先失败：不得写入 error，也不得提前清除新刷新的 loading
+        page2Gate.completeExceptionally(IllegalStateException("stale network boom"))
+        assertFalse(staleLoadMore.await())
+        assertTrue(list.loading)
+        assertNull(list.error)
+
+        refreshGate.complete(PageResult(listOf("new-1"), total = 4))
+        assertTrue(freshRefresh.await())
+        assertEquals(listOf("new-1"), list.items)
+        assertNull(list.error)
+        assertFalse(list.loading)
+
+        assertTrue(list.loadMore())
+        assertEquals(listOf("new-1", "new-2"), list.items)
+    }
+
+    @Test
+    fun `older refresh finishing late cannot overwrite newer refresh`() = runTest {
+        val firstGate = CompletableDeferred<PageResult<String>>()
+        val secondGate = CompletableDeferred<PageResult<String>>()
+        var call = 0
+        val requestedPages = mutableListOf<Int>()
+        val list = PagedList<String>(
+            keyOf = { it },
+            fetch = { page ->
+                requestedPages += page
+                if (page == 1) {
+                    call += 1
+                    if (call == 1) firstGate.await() else secondGate.await()
+                } else {
+                    PageResult(listOf("b-2"), total = 4)
+                }
+            },
+        )
+
+        val firstRefresh = async(start = CoroutineStart.UNDISPATCHED) { list.refresh() }
+        val secondRefresh = async(start = CoroutineStart.UNDISPATCHED) { list.refresh() }
+        assertTrue(list.loading)
+
+        secondGate.complete(PageResult(listOf("b-1"), total = 4))
+        assertTrue(secondRefresh.await())
+        assertEquals(listOf("b-1"), list.items)
+        assertFalse(list.loading)
+
+        firstGate.complete(PageResult(listOf("a-1"), total = 10))
+        assertFalse(firstRefresh.await())
+        assertEquals(listOf("b-1"), list.items)
+        assertEquals(4, list.total)
+        assertFalse(list.loading)
+
+        assertTrue(list.loadMore())
+        assertEquals(listOf(1, 1, 2), requestedPages)
+        assertEquals(listOf("b-1", "b-2"), list.items)
+    }
+
+    @Test
+    fun `reset invalidates in-flight request`() = runTest {
+        val gate = CompletableDeferred<PageResult<String>>()
+        val list = PagedList<String>(
+            keyOf = { it },
+            fetch = { gate.await() },
+        )
+
+        val inFlight = async(start = CoroutineStart.UNDISPATCHED) { list.refresh() }
+        assertTrue(list.loading)
+
+        list.reset()
+        assertFalse(list.loading)
+        assertFalse(list.loaded)
+        assertTrue(list.items.isEmpty())
+
+        gate.complete(PageResult(listOf("stale"), total = 5))
+        assertFalse(inFlight.await())
+        assertTrue(list.items.isEmpty())
+        assertFalse(list.loaded)
+        assertFalse(list.loading)
+    }
+
+    @Test
+    fun `stale request skips onCommit and onError when superseded by refresh or reset`() = runTest {
+        val firstGate = CompletableDeferred<PageResult<String>>()
+        val secondGate = CompletableDeferred<PageResult<String>>()
+        val thirdGate = CompletableDeferred<PageResult<String>>()
+        var call = 0
+        val committed = mutableListOf<String>()
+        val errors = mutableListOf<Throwable>()
+        val list = PagedList<String>(
+            keyOf = { it },
+            onError = { errors += it },
+            fetch = {
+                when (++call) {
+                    1 -> firstGate.await()
+                    2 -> secondGate.await()
+                    else -> thirdGate.await()
+                }
+            },
+        )
+
+        val first = async(start = CoroutineStart.UNDISPATCHED) { list.refresh() }
+        val second = async(start = CoroutineStart.UNDISPATCHED) { list.refresh() }
+
+        secondGate.complete(PageResult(listOf("new"), total = 1) { committed += "new" })
+        assertTrue(second.await())
+        assertEquals(listOf("new"), committed)
+
+        // 旧请求晚到（先试成功回调，再试另一个被 reset 打断的失败回调）
+        firstGate.complete(PageResult(listOf("old"), total = 1) { committed += "old" })
+        assertFalse(first.await())
+        assertEquals(listOf("new"), committed)
+
+        val third = async(start = CoroutineStart.UNDISPATCHED) { list.refresh() }
+        list.reset()
+        thirdGate.completeExceptionally(IllegalStateException("stale failure"))
+        assertFalse(third.await())
+        assertTrue(errors.isEmpty())
+
+        // 有效失败仍会触发 onError
+        val validFail = PagedList<String>(
+            keyOf = { it },
+            onError = { errors += it },
+            fetch = { throw IllegalStateException("valid failure") },
+        )
+        assertFalse(validFail.refresh())
+        assertEquals(1, errors.size)
+        assertEquals("valid failure", errors.single().message)
     }
 }

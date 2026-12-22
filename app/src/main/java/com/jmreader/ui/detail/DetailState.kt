@@ -6,6 +6,9 @@ import androidx.compose.runtime.setValue
 
 import com.jmreader.app.AppContainer
 import com.jmreader.core.runCatchingCancellable
+import com.jmreader.data.download.BatchEnqueueResult
+import com.jmreader.data.download.DownloadRequest
+import com.jmreader.data.download.EnqueueResult
 import com.jmreader.data.model.AlbumBrief
 import com.jmreader.data.model.AlbumDetail
 import com.jmreader.data.model.ChapterEntry
@@ -147,25 +150,22 @@ class DetailState(
     suspend fun voteComment(id: String): Result<Boolean> =
         runCatchingCancellable { repo.voteComment(id) }
 
-    fun enqueueDownload(chapter: ChapterEntry) {
+    suspend fun enqueueDownload(chapter: ChapterEntry): EnqueueResult =
         container.downloads.enqueue(chapter.id, albumId, chapter.title)
-    }
 
-    /** 一键把整本所有章节加入下载队列，返回真正新加入的数量。 */
-    fun enqueueAllDownloads(): Int {
-        if (chapters.isEmpty()) return 0
-        var added = 0
-        chapters.forEach { chapter ->
-            if (container.downloads.enqueue(chapter.id, albumId, chapter.title)) added++
-        }
-        return added
+    /** 一键把整本所有章节加入下载队列，区分新加入、跳过与写盘失败数量。 */
+    suspend fun enqueueAllDownloads(): BatchEnqueueResult {
+        if (chapters.isEmpty()) return BatchEnqueueResult(added = 0, skipped = 0, failed = 0)
+        return container.downloads.enqueueAll(
+            chapters.map { DownloadRequest(it.id, albumId, it.title) },
+        )
     }
 
     /** 单话本的下载入口：有目录用第一话，否则退回作品本身。 */
-    fun enqueueDownloadFirst() {
-        val album = detail ?: return
+    suspend fun enqueueDownloadFirst(): EnqueueResult {
+        val album = detail ?: return EnqueueResult.AlreadyExists
         val first = chapters.firstOrNull()
-        if (first != null) {
+        return if (first != null) {
             container.downloads.enqueue(first.id, album.id, first.title)
         } else {
             container.downloads.enqueue(album.id, album.id, album.name)

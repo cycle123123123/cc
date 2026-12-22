@@ -5,7 +5,12 @@ sealed interface Screen {
     data class Search(val query: String = "", val state: AlbumQueryState = AlbumQueryState()) : Screen
     data class AuthorWorks(val name: String, val state: AlbumQueryState = AlbumQueryState()) : Screen
     data class Detail(val id: Long) : Screen
-    data class Reader(val aid: Long, val cid: Long, val title: String) : Screen
+    data class Reader(
+        val aid: Long,
+        val cid: Long,
+        val title: String,
+        val restoreProgress: Boolean = true,
+    ) : Screen
     data object Downloads : Screen
     data object Blocks : Screen
     data object Stats : Screen

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -37,6 +38,7 @@ import com.jmreader.data.update.UpdateCheckResult
 import com.jmreader.data.update.UpdateInfo
 import com.jmreader.ui.common.LocalAppContainer
 import com.jmreader.ui.common.rememberToaster
+import com.jmreader.ui.components.LocalMetaBadgesActive
 import com.jmreader.ui.detail.DetailScreen
 import com.jmreader.ui.discover.DiscoverScreen
 import com.jmreader.ui.discover.DiscoverState
@@ -127,38 +129,40 @@ fun AppRoot(repo: JmRepository) {
 
     Box(Modifier.fillMaxSize()) {
         Scaffold(bottomBar = {}) { padding ->
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .padding(padding)
-                    .backdropSource(backdrop),
-            ) {
-                when (tab) {
-                    RootTab.HOME -> HomeScreen(
-                        repo = repo,
-                        state = homeState,
-                        onOpen = { push(Screen.Detail(it)) },
-                        onContinue = { item -> push(Screen.Reader(item.albumId, item.cid, item.title)) },
-                        onSearch = { push(Screen.Search()) },
-                    )
+            CompositionLocalProvider(LocalMetaBadgesActive provides overlays.isEmpty()) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(padding)
+                        .backdropSource(backdrop),
+                ) {
+                    when (tab) {
+                        RootTab.HOME -> HomeScreen(
+                            repo = repo,
+                            state = homeState,
+                            onOpen = { push(Screen.Detail(it)) },
+                            onContinue = { item -> push(Screen.Reader(item.albumId, item.cid, item.title)) },
+                            onSearch = { push(Screen.Search()) },
+                        )
 
-                    RootTab.DISCOVER -> DiscoverScreen(
-                        repo = repo,
-                        state = discoverState,
-                        onOpen = { push(Screen.Detail(it)) },
-                        onSearchTag = { push(Screen.Search(it)) },
-                    )
+                        RootTab.DISCOVER -> DiscoverScreen(
+                            repo = repo,
+                            state = discoverState,
+                            onOpen = { push(Screen.Detail(it)) },
+                            onSearchTag = { push(Screen.Search(it)) },
+                        )
 
-                    RootTab.ME -> LibraryScreen(
-                        repo = repo,
-                        state = libraryState,
-                        onStats = { push(Screen.Stats) },
-                        onDiagnostics = { push(Screen.Diagnostics) },
-                        onOpen = { push(Screen.Detail(it)) },
-                        onDownloads = { push(Screen.Downloads) },
-                        onBlocks = { push(Screen.Blocks) },
-                        onCheckUpdate = { checkUpdate(true) },
-                    )
+                        RootTab.ME -> LibraryScreen(
+                            repo = repo,
+                            state = libraryState,
+                            onStats = { push(Screen.Stats) },
+                            onDiagnostics = { push(Screen.Diagnostics) },
+                            onOpen = { push(Screen.Detail(it)) },
+                            onDownloads = { push(Screen.Downloads) },
+                            onBlocks = { push(Screen.Blocks) },
+                            onCheckUpdate = { checkUpdate(true) },
+                        )
+                    }
                 }
             }
         }
@@ -196,7 +200,8 @@ fun AppRoot(repo: JmRepository) {
         if (current == null) {
             Spacer(Modifier)
         } else {
-            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            CompositionLocalProvider(LocalMetaBadgesActive provides (current === currentOverlay)) {
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                 when (current) {
                     is Screen.Search -> SearchScreen(
                         repo = repo,
@@ -225,6 +230,7 @@ fun AppRoot(repo: JmRepository) {
                     )
 
                     is Screen.Reader -> key(current.cid) {
+                        val isCurrent = current === currentOverlay
                         // 換話時整塊重建：章節、頁碼、圖片緩存、書籤全部按新 cid 重新初始化，
                         // 避免沿用上一話的滾動位置（曾出現「第 3 話第 40 頁 → 第 4 話第 40 頁」）。
                         ReaderScreen(
@@ -232,10 +238,19 @@ fun AppRoot(repo: JmRepository) {
                             albumId = current.aid,
                             cid = current.cid,
                             title = current.title,
-                            onBack = { pop() },
+                            restoreProgress = current.restoreProgress,
+                            isActive = isCurrent,
+                            onBack = {
+                                if (overlays.lastOrNull() === current) pop()
+                            },
                             onOpenChapter = { newCid, newTitle ->
-                                if (overlays.isNotEmpty()) {
-                                    overlays[overlays.lastIndex] = Screen.Reader(current.aid, newCid, newTitle)
+                                if (overlays.lastOrNull() === current) {
+                                    overlays[overlays.lastIndex] = Screen.Reader(
+                                        aid = current.aid,
+                                        cid = newCid,
+                                        title = newTitle,
+                                        restoreProgress = false,
+                                    )
                                 }
                             },
                         )
@@ -251,6 +266,7 @@ fun AppRoot(repo: JmRepository) {
                     Screen.Stats -> StatsScreen(onBack = { pop() })
 
                     Screen.Diagnostics -> DiagnosticsScreen(onBack = { pop() })
+                }
                 }
             }
         }

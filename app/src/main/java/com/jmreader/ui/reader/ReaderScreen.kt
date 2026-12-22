@@ -3,6 +3,7 @@ package com.jmreader.ui.reader
 import android.graphics.Bitmap
 import android.os.SystemClock
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
@@ -38,13 +39,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -62,6 +63,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 
 import com.jmreader.core.runCatchingCancellable
 import com.jmreader.data.JmRepository
@@ -71,14 +75,14 @@ import com.jmreader.ui.common.rememberToaster
 import com.jmreader.ui.theme.IosBlue
 
 import kotlinx.coroutines.launch
-private enum class ReaderMode { VERTICAL, HORIZONTAL }
-
 @Composable
 fun ReaderScreen(
     repo: JmRepository,
     albumId: Long,
     cid: Long,
     title: String,
+    restoreProgress: Boolean = true,
+    isActive: Boolean = true,
     onBack: () -> Unit = {},
     onOpenChapter: (Long, String) -> Unit = { _, _ -> },
 ) {
@@ -90,13 +94,6 @@ fun ReaderScreen(
     val readingStats = container.readingStats
     val sessionStart = remember(cid) { SystemClock.elapsedRealtime() }
     val seenPages = remember(cid) { mutableSetOf<Int>() }
-    DisposableEffect(cid) {
-        onDispose {
-            val seconds = (SystemClock.elapsedRealtime() - sessionStart) / 1000
-            val pages = seenPages.size
-            if (seconds >= 5 || pages > 1) readingStats.record(seconds, pages, albumId)
-        }
-    }
     val toast = rememberToaster()
     val view = LocalView.current
     val scope = rememberCoroutineScope()
@@ -117,10 +114,6 @@ fun ReaderScreen(
     // 底欄「圖源」用单独的状态，让菜单贴着底栏弹出，而不是跑到屏幕右上角
     var bottomSourceMenu by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
-    // 進入閱讀器時的第一話沿用歷史進度，之後切話一律從第 0 頁開始
-    var initialRestored by remember { mutableStateOf(false) }
-    // 頁碼歸位之前不要寫進度，否則切話瞬間會把上一話的頁碼寫到新話身上
-    var positionReady by remember { mutableStateOf(false) }
     var brightness by remember { mutableStateOf(readerPrefs.brightness) }
     var animate by remember { mutableStateOf(readerPrefs.animate) }
     var rtl by remember { mutableStateOf(readerPrefs.rtl) }
@@ -129,13 +122,15 @@ fun ReaderScreen(
     val configuration = LocalConfiguration.current
     // 書籤只保留最近添加的一頁（null = 沒有書籤）
     var bookmark by remember(cid) { mutableStateOf(readerPrefs.bookmark(cid)) }
-    var mode by remember {
-        mutableStateOf(
-            if (readerPrefs.vertical) ReaderMode.VERTICAL else ReaderMode.HORIZONTAL,
+    val pageState = remember(cid) {
+        ReaderPageState(
+            cid = cid,
+            restoreProgress = restoreProgress,
+            savedPage = readerPrefs.progress(cid),
+            initialMode = if (readerPrefs.vertical) ReaderMode.VERTICAL else ReaderMode.HORIZONTAL,
         )
     }
-
-    val savedPage = remember(cid) { readerPrefs.progress(cid) }
+    val mode = pageState.mode
 
     // 亮度：-1 表示跟随系统
     val activity = context as? android.app.Activity
@@ -179,8 +174,6 @@ fun ReaderScreen(
     }
 
     LaunchedEffect(cid) {
-        // 切話先清掉頁碼就緒標記，避免新話還沒歸位就把頁碼寫進進度
-        positionReady = false
         session.load()
     }
 
@@ -192,8 +185,56 @@ fun ReaderScreen(
     val images = data?.images ?: emptyList()
     val chapters = chaptersState.chapters
 
-    val pagerState = rememberPagerState(initialPage = savedPage, pageCount = { session.current?.images?.size ?: 0 })
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = savedPage)
+    val pagerState = rememberPagerState(initialPage = pageState.initialSeedPage, pageCount = { session.current?.images?.size ?: 0 })
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = pageState.initialSeedPage)
+
+    val currentAlbumId by rememberUpdatedState(albumId)
+    val currentTitle by rememberUpdatedState(title)
+    val currentIsActive by rememberUpdatedState(isActive)
+    val currentOnBack by rememberUpdatedState(onBack)
+    val currentOnOpenChapter by rememberUpdatedState(onOpenChapter)
+
+    val progressController = remember(pageState, cid, listState, pagerState) {
+        ReaderProgressController(
+            pageState = pageState,
+            cid = cid,
+            currentIndex = {
+                if (pageState.mode == ReaderMode.VERTICAL) listState.firstVisibleItemIndex
+                else pagerState.currentPage
+            },
+            saveProgress = { page ->
+                readerPrefs.saveProgress(cid, page)
+                container.readingHistory.save(currentAlbumId, cid, currentTitle, page)
+            },
+            flush = {
+                readerPrefs.flush()
+                container.readingHistory.flush()
+            },
+        )
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, progressController) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                progressController.captureAndFlushOnStop(isActive = currentIsActive)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    DisposableEffect(cid, progressController) {
+        onDispose {
+            // 退出或切话销毁时确保旧 cid 冻结并立即提交待落盘进度
+            progressController.onDisposed()
+            val seconds = (SystemClock.elapsedRealtime() - sessionStart) / 1000
+            val pages = seenPages.size
+            if (seconds >= 5 || pages > 1) readingStats.record(seconds, pages, currentAlbumId)
+        }
+    }
 
     // store 綁定當前 cid：換話時舊 store 必須立刻作廢，
     // 否則它會用舊 cid 讀寫 PageCache（緩存鍵是 cid+頁碼），把上一話的圖當成新一話的圖。
@@ -212,33 +253,35 @@ fun ReaderScreen(
         onDispose { store?.close() }
     }
 
-    // 進入閱讀器沿用上次進度；切到相鄰話則從第 0 頁開始
-    LaunchedEffect(cid, data?.id) {
+    // 章节数据到达或更新（含本地元数据切线上）时同步页码策略；
+    // 仅在首次拿到有效页数时复位缩放，后续刷新保持用户当前页。
+    LaunchedEffect(pageState, data) {
         val comic = data ?: return@LaunchedEffect
-        zoomed = false
-        if (initialRestored) {
-            if (comic.images.isNotEmpty()) {
-                pagerState.scrollToPage(0)
-                listState.scrollToItem(0)
-            }
-        } else {
-            // 首次載入用的就是 rememberPagerState/rememberLazyListState 的初始頁（savedPage）
-            initialRestored = true
+        if (!pageState.hasInitializedChapter) {
+            zoomed = false
         }
-        positionReady = true
+        pageState.onDataLoaded(comic.images.size)
     }
 
-    val currentIndex by remember {
-        derivedStateOf {
-            if (mode == ReaderMode.VERTICAL) listState.firstVisibleItemIndex else pagerState.currentPage
+    // 待对齐目标变化时把当前容器滚动到目标页，再开放进度写入。
+    LaunchedEffect(pageState, pageState.mode, pageState.pendingAlignment) {
+        val pending = pageState.pendingAlignment ?: return@LaunchedEffect
+        if (pageState.mode == ReaderMode.VERTICAL) {
+            listState.scrollToItem(pending.targetPage)
+        } else {
+            pagerState.scrollToPage(pending.targetPage)
         }
+        pageState.confirmAligned(pending.token)
     }
+
+    val currentIndex = pageState.currentPage
 
     // 跳頁（設定彈窗與底欄進度條共用）
     fun jumpToPage(target: Int) {
+        if (images.isEmpty()) return
         val safe = ReaderGeometry.clampPage(target, images.size)
         scope.launch {
-            if (mode == ReaderMode.VERTICAL) listState.scrollToItem(safe) else pagerState.scrollToPage(safe)
+            if (pageState.mode == ReaderMode.VERTICAL) listState.scrollToItem(safe) else pagerState.scrollToPage(safe)
         }
     }
 
@@ -262,21 +305,42 @@ fun ReaderScreen(
         }
     }
 
-    // 阅读进度（必須帶 cid：不然切話後舊協程會繼續把頁碼寫進上一話的 progress）
-    LaunchedEffect(cid, data?.id, mode, positionReady) {
-        if (data == null || !positionReady) return@LaunchedEffect
+    fun handleBack() {
+        val firstLeave = !progressController.leaving
+        progressController.captureAndFlushOnLeave()
+        if (firstLeave) currentOnBack()
+    }
+
+    BackHandler(enabled = isActive) {
+        handleBack()
+    }
+
+    fun openChapter(newCid: Long, newTitle: String) {
+        if (newCid != cid) {
+            // 切话前先落盘旧 cid，避免退出动画期惯性滚动覆盖进度或新话先于旧话写入
+            progressController.captureAndFlushOnLeave()
+        } else {
+            readerPrefs.flush()
+            container.readingHistory.flush()
+        }
+        currentOnOpenChapter(newCid, newTitle)
+    }
+
+    // 阅读进度：仅在本章节位置就绪、页列表非空且当前可交互时记录，避免写入旧 cid 或切模式过渡位置
+    LaunchedEffect(pageState, pageState.mode, pageState.positionReady, progressController.leaving, isActive) {
+        if (progressController.leaving || !isActive || !pageState.canPersistProgress(cid)) return@LaunchedEffect
         snapshotFlow {
-            if (mode == ReaderMode.VERTICAL) listState.firstVisibleItemIndex else pagerState.currentPage
+            progressController.currentIndex()
         }.collect { index ->
-            readerPrefs.saveProgress(cid, index)
-            container.readingHistory.save(albumId, cid, title, index)
+            progressController.onObservedIndex(index, isActive = currentIsActive)
         }
     }
 
     // 预取当前页和后 3 页（首次打开时就是 1-4 页）
     LaunchedEffect(currentIndex, data?.id, mode, cid) {
-        seenPages.add(currentIndex)
         val comic = data ?: return@LaunchedEffect
+        if (comic.images.isEmpty()) return@LaunchedEffect
+        seenPages.add(currentIndex)
         val next = comic.images.drop(currentIndex).take(4).map { it.image to it.page }
         store?.prefetch(next)
     }
@@ -287,16 +351,18 @@ fun ReaderScreen(
         runCatchingCancellable { repo.maybeAutoBenchmarkImageHost(sample) }
     }
 
-    // 快看到末尾时预取下一话的前 3 页
-    val prefetchedChapters = remember { mutableSetOf<Long>() }
-    LaunchedEffect(currentIndex, data?.id, cid) {
-        val comic = data ?: return@LaunchedEffect
-        if (comic.images.size - currentIndex > 3) return@LaunchedEffect
-        val index = chapters.indexOfFirst { it.id == cid }
-        val next = chapters.getOrNull(index + 1) ?: return@LaunchedEffect
-        if (prefetchedChapters.add(next.id)) {
-            runCatchingCancellable { repo.prefetchChapter(next.id) }
-        }
+    // 快看到末尾时预取下一话的前 3 页：以当前话与候选 nextCid 为稳定 key，
+    // 留在末三页时不因翻页取消重启，离开窗口取消，完成后才标记以便未完成时重试。
+    val prefetchedChapters = remember(cid) { mutableSetOf<Long>() }
+    val nextPrefetchCid = nextChapterToPrefetch(
+        cid = cid,
+        pageCount = images.size,
+        currentIndex = currentIndex,
+        chapters = chapters,
+    )
+    LaunchedEffect(cid, nextPrefetchCid) {
+        val nextCid = nextPrefetchCid ?: return@LaunchedEffect
+        runChapterPrefetch(nextCid, prefetchedChapters) { repo.prefetchChapter(it) }
     }
 
     // 音量键翻页
@@ -307,9 +373,9 @@ fun ReaderScreen(
     LaunchedEffect(mode, cid, data?.id) {
         ReaderKeyBus.events.collect { keyCode ->
             val total = data?.images?.size ?: return@collect
-            if (total == 0) return@collect
+            if (total == 0 || !pageState.positionReady) return@collect
             val step = if (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN) 1 else -1
-            val now = if (mode == ReaderMode.VERTICAL) listState.firstVisibleItemIndex else pagerState.currentPage
+            val now = pageState.currentPage
             val target = ReaderGeometry.stepPage(now, step, total)
             if (mode == ReaderMode.VERTICAL) listState.animateScrollToItem(target)
             else pagerState.animateScrollToPage(target)
@@ -327,28 +393,18 @@ fun ReaderScreen(
         onDispose { }
     }
 
-    LaunchedEffect(mode, data?.id) {
-        if (data != null && pagerState.currentPage >= data.images.size) {
-            pagerState.scrollToPage(data.images.lastIndex.coerceAtLeast(0))
-        }
-    }
-
     // 竖向缩放与统一的「zoomed」状态保持一致（横向由页面自己回调）
     LaunchedEffect(mode, vScale) {
         if (mode == ReaderMode.VERTICAL) zoomed = vScale > 1.01f
     }
 
     fun toggleMode() {
-        val index = currentIndex
-        mode = if (mode == ReaderMode.VERTICAL) ReaderMode.HORIZONTAL else ReaderMode.VERTICAL
-        readerPrefs.vertical = (mode == ReaderMode.VERTICAL)
+        val nextMode = pageState.toggleMode()
+        readerPrefs.vertical = (nextMode == ReaderMode.VERTICAL)
         // 切模式时把条漫缩放归位，避免横向页继承 2x 缩放
         vScale = 1f
         vOffsetX = 0f
         zoomed = false
-        scope.launch {
-            if (mode == ReaderMode.VERTICAL) listState.scrollToItem(index) else pagerState.scrollToPage(index)
-        }
     }
 
     fun clampVerticalX(value: Float, scale: Float): Float =
@@ -435,7 +491,7 @@ fun ReaderScreen(
                                     VerticalNextChapterFooter(
                                         nextTitle = next?.title,
                                         hasChapters = true,
-                                        onNext = next?.let { chapter -> { onOpenChapter(chapter.id, chapter.title) } },
+                                        onNext = next?.let { chapter -> { openChapter(chapter.id, chapter.title) } },
                                     )
                                 }
                             }
@@ -508,7 +564,7 @@ fun ReaderScreen(
             ReaderTopBar(
                 title = title,
                 sourceLabel = sourceLabel,
-                onBack = onBack,
+                onBack = { handleBack() },
                 onOpenSource = { bottomSourceMenu = true },
             )
         }
@@ -526,8 +582,8 @@ fun ReaderScreen(
                 previous = if (seriesIndex > 0) chapters[seriesIndex - 1] else null,
                 next = if (seriesIndex >= 0) chapters.getOrNull(seriesIndex + 1) else null,
                 hasChapters = chapters.size > 1,
-                onPrevious = { chapter -> chapter?.let { onOpenChapter(it.id, it.title) } },
-                onNext = { chapter -> chapter?.let { onOpenChapter(it.id, it.title) } },
+                onPrevious = { chapter -> chapter?.let { openChapter(it.id, it.title) } },
+                onNext = { chapter -> chapter?.let { openChapter(it.id, it.title) } },
                 onJump = { jumpToPage(it) },
                 isVertical = mode == ReaderMode.VERTICAL,
                 onToggleMode = { toggleMode() },
