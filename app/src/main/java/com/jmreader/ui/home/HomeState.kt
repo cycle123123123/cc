@@ -10,6 +10,31 @@ import com.jmreader.data.model.AppSetting
 import com.jmreader.data.model.PromoteSection
 import com.jmreader.ui.common.PagedList
 /**
+ * 协调首页磁盘快照读取与网络刷新的竞态，防止晚到的缓存读取覆盖已提交的新鲜结果（含空列表）。
+ */
+internal class HomeCacheGuard {
+    private var token = 0L
+    private var networkCommitted = false
+
+    fun beginCacheRead(): Long = token
+
+    fun canApplyCache(
+        readToken: Long,
+        pagerLoaded: Boolean,
+        pagerItemsEmpty: Boolean,
+    ): Boolean = readToken == token && !networkCommitted && !pagerLoaded && pagerItemsEmpty
+
+    fun onRefreshStarted() {
+        token++
+    }
+
+    fun onNetworkCommitted() {
+        networkCommitted = true
+        token++
+    }
+}
+
+/**
  * 首页状态放在 AppRoot 层保活，避免每次从详情返回都重新加载、丢失滚动位置。
  * 也修掉了「返回后第一次点击没反应」的问题。
  */
@@ -28,4 +53,6 @@ class HomeState {
 
     /** 首页顶部的推广位，跟着页面一起保活，切 tab 回来不会消失。 */
     val sections = mutableStateOf<List<PromoteSection>>(emptyList())
+
+    internal val cacheGuard = HomeCacheGuard()
 }

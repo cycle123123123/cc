@@ -288,6 +288,7 @@ class DownloadRepositoryTest {
                 updatedAt = 300L,
             ),
         )
+        File(tmp.root, "1/1.bin").writeBytes(byteArrayOf(1))
         writeMetaFile(
             DownloadTask(
                 cid = 2,
@@ -534,6 +535,7 @@ class DownloadRepositoryTest {
                 updatedAt = 100L,
             ),
         )
+        File(tmp.root, "1/1.bin").writeBytes(byteArrayOf(1))
         val repo = DownloadRepository(
             root = tmp.root,
             scope = backgroundScope,
@@ -920,6 +922,7 @@ class DownloadRepositoryTest {
                 updatedAt = 100L,
             ),
         )
+        File(tmp.root, "1/1.bin").writeBytes(byteArrayOf(1))
         val comicReads = mutableListOf<Long>()
         val repo = DownloadRepository(
             root = tmp.root,
@@ -1562,6 +1565,375 @@ class DownloadRepositoryTest {
         assertNull(repo.get(91)?.error)
         assertArrayEquals(byteArrayOf(11), repo.pageFile(91, 1)?.readBytes())
         assertArrayEquals(byteArrayOf(22), repo.pageFile(91, 2)?.readBytes())
+    }
+
+    @Test
+    fun `incomplete manifest totalPage 3 with pages 1 and 3 never marks done and allows retry`() = runTest {
+        val returnFull = AtomicBoolean(false)
+        val downloaded = mutableListOf<String>()
+        // Pre-seed page 1 to verify completed files are preserved on manifest failure and retry
+        File(tmp.root, "101/1.bin").apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(11)) }
+
+        val repo = DownloadRepository(
+            root = tmp.root,
+            scope = backgroundScope,
+            comicRead = { cid ->
+                if (!returnFull.get()) {
+                    ComicRead(
+                        id = cid,
+                        scrambleId = 220980,
+                        totalPage = 3,
+                        name = "gap",
+                        images = listOf(
+                            PageImage(1, "00001.webp"),
+                            PageImage(3, "00003.webp"),
+                        ),
+                    )
+                } else {
+                    ComicRead(
+                        id = cid,
+                        scrambleId = 220980,
+                        totalPage = 3,
+                        name = "gap",
+                        images = listOf(
+                            PageImage(1, "00001.webp"),
+                            PageImage(2, "00002.webp"),
+                            PageImage(3, "00003.webp"),
+                        ),
+                    )
+                }
+            },
+            downloadBytes = { url ->
+                downloaded += url
+                byteArrayOf(if (url.contains("00002")) 22 else 33)
+            },
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+        )
+
+        assertEquals(EnqueueResult.Added, repo.enqueue(101, 7, "gap"))
+        runCurrent()
+
+        val failed = repo.get(101)
+        assertNotNull(failed)
+        assertEquals(DownloadTask.STATUS_FAILED, failed?.status)
+        assertFalse(failed?.isDone == true)
+        assertEquals(0, failed?.totalPages)
+        assertEquals(0, failed?.completed)
+        assertEquals(DownloadRepository.INCOMPLETE_ERROR, failed?.error)
+        assertEquals(DownloadTask.STATUS_FAILED, readMetaFile(101).status)
+        assertEquals(0, readMetaFile(101).completed)
+        assertNull(repo.localComicRead(101))
+        assertTrue(downloaded.isEmpty())
+        assertArrayEquals(byteArrayOf(11), repo.pageFile(101, 1)?.readBytes())
+        assertNull(repo.pageFile(101, 2))
+        assertNull(repo.pageFile(101, 3))
+
+        // Retry must NOT return AlreadyExists
+        returnFull.set(true)
+        assertEquals(EnqueueResult.Added, repo.enqueue(101, 7, "gap"))
+        runCurrent()
+
+        assertEquals(listOf("00002.webp", "00003.webp"), downloaded)
+        assertEquals(DownloadTask.STATUS_DONE, repo.get(101)?.status)
+        assertEquals(3, repo.get(101)?.completed)
+        assertEquals(3, repo.get(101)?.totalPages)
+        assertNull(repo.get(101)?.error)
+        assertEquals(listOf("00001", "00002", "00003"), repo.get(101)?.keys)
+        assertArrayEquals(byteArrayOf(11), repo.pageFile(101, 1)?.readBytes())
+        assertArrayEquals(byteArrayOf(22), repo.pageFile(101, 2)?.readBytes())
+        assertArrayEquals(byteArrayOf(33), repo.pageFile(101, 3)?.readBytes())
+    }
+
+    @Test
+    fun `empty bytes response is not written to disk fails visibly and retries missing page only`() = runTest {
+        val emptyPage2 = AtomicBoolean(true)
+        val downloads = mutableListOf<String>()
+        val repo = DownloadRepository(
+            root = tmp.root,
+            scope = backgroundScope,
+            comicRead = ::twoPageComic,
+            downloadBytes = { url ->
+                downloads += url
+                when {
+                    url.endsWith("1.jpg") -> byteArrayOf(10)
+                    emptyPage2.get() -> ByteArray(0)
+                    else -> byteArrayOf(20)
+                }
+            },
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+        )
+
+        assertEquals(EnqueueResult.Added, repo.enqueue(102, 1, "empty-page"))
+        runCurrent()
+
+        assertEquals(listOf("102-1.jpg", "102-2.jpg"), downloads)
+        assertArrayEquals(byteArrayOf(10), repo.pageFile(102, 1)?.readBytes())
+        assertFalse(File(tmp.root, "102/2.bin").exists())
+        assertNull(repo.pageFile(102, 2))
+        assertEquals(DownloadTask.STATUS_FAILED, repo.get(102)?.status)
+        assertEquals(1, repo.get(102)?.completed)
+        assertEquals(DownloadRepository.EMPTY_PAGE_ERROR, repo.get(102)?.error)
+        assertEquals(DownloadTask.STATUS_FAILED, readMetaFile(102).status)
+
+        emptyPage2.set(false)
+        downloads.clear()
+        assertEquals(EnqueueResult.Added, repo.enqueue(102, 1, "empty-page"))
+        runCurrent()
+
+        assertEquals(listOf("102-2.jpg"), downloads)
+        assertEquals(DownloadTask.STATUS_DONE, repo.get(102)?.status)
+        assertEquals(2, repo.get(102)?.completed)
+        assertNull(repo.get(102)?.error)
+        assertArrayEquals(byteArrayOf(10), repo.pageFile(102, 1)?.readBytes())
+        assertArrayEquals(byteArrayOf(20), repo.pageFile(102, 2)?.readBytes())
+    }
+
+    @Test
+    fun `invalid manifests with empty duplicate non-contiguous negative or blank entries fail safely`() = runTest {
+        val cases = listOf(
+            ComicRead(id = 1, totalPage = 0, images = emptyList()) to DownloadRepository.EMPTY_MANIFEST_ERROR,
+            ComicRead(id = 2, totalPage = 3, images = emptyList()) to DownloadRepository.EMPTY_MANIFEST_ERROR,
+            ComicRead(id = 3, totalPage = 2, images = listOf(PageImage(1, "a.jpg"), PageImage(1, "b.jpg"))) to DownloadRepository.INVALID_MANIFEST_ERROR,
+            ComicRead(id = 4, totalPage = 0, images = listOf(PageImage(1, "a.jpg"), PageImage(1, "b.jpg"))) to DownloadRepository.INVALID_MANIFEST_ERROR,
+            ComicRead(id = 5, totalPage = 0, images = listOf(PageImage(1, "a.jpg"), PageImage(3, "c.jpg"))) to DownloadRepository.INCOMPLETE_ERROR,
+            ComicRead(id = 6, totalPage = 2, images = listOf(PageImage(0, "a.jpg"), PageImage(1, "b.jpg"))) to DownloadRepository.INVALID_MANIFEST_ERROR,
+            ComicRead(id = 7, totalPage = 3, images = listOf(PageImage(1, "a.jpg"), PageImage(2, "b.jpg"))) to DownloadRepository.INCOMPLETE_ERROR,
+            ComicRead(id = 8, totalPage = 2, images = listOf(PageImage(1, "a.jpg"), PageImage(2, "   "))) to DownloadRepository.INVALID_MANIFEST_ERROR,
+            ComicRead(id = 9, totalPage = -1, images = listOf(PageImage(1, "a.jpg"))) to DownloadRepository.INVALID_MANIFEST_ERROR,
+            ComicRead(id = 10, totalPage = Int.MAX_VALUE, images = listOf(PageImage(1, "a.jpg"))) to DownloadRepository.INCOMPLETE_ERROR,
+        )
+        val downloadCalls = AtomicInteger(0)
+        val repo = DownloadRepository(
+            root = tmp.root,
+            scope = backgroundScope,
+            comicRead = { cid -> cases[cid.toInt() - 1].first },
+            downloadBytes = {
+                downloadCalls.incrementAndGet()
+                byteArrayOf(1)
+            },
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+        )
+
+        cases.forEachIndexed { idx, (_, expectedError) ->
+            val cid = (idx + 1).toLong()
+            assertEquals(EnqueueResult.Added, repo.enqueue(cid, 1, "bad-$cid"))
+            runCurrent()
+            val task = repo.get(cid)
+            assertEquals("cid=$cid status", DownloadTask.STATUS_FAILED, task?.status)
+            assertEquals("cid=$cid error", expectedError, task?.error)
+            assertEquals("cid=$cid meta", DownloadTask.STATUS_FAILED, readMetaFile(cid).status)
+        }
+        assertEquals(0, downloadCalls.get())
+    }
+
+    @Test
+    fun `invalid manifest respects pause ownership while comicRead is in flight`() = runTest {
+        val gate = CompletableDeferred<ComicRead>()
+        val started = CompletableDeferred<Unit>()
+        val repo = DownloadRepository(
+            root = tmp.root,
+            scope = backgroundScope,
+            comicRead = {
+                started.complete(Unit)
+                gate.await()
+            },
+            downloadBytes = { byteArrayOf(1) },
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+        )
+
+        assertEquals(EnqueueResult.Added, repo.enqueue(109, 1, "race"))
+        runCurrent()
+        started.await()
+
+        assertTrue(repo.pause(109).isSuccess)
+        gate.complete(ComicRead(id = 109, totalPage = 3, images = emptyList()))
+        runCurrent()
+
+        assertEquals(DownloadTask.STATUS_PAUSED, repo.get(109)?.status)
+        assertNull(repo.get(109)?.error)
+    }
+
+    @Test
+    fun `omitted totalPage out-of-order contiguous and lagging totalPage manifests succeed when files valid`() = runTest {
+        val repo = DownloadRepository(
+            root = tmp.root,
+            scope = backgroundScope,
+            comicRead = { cid ->
+                when (cid) {
+                    201L -> ComicRead(
+                        id = cid,
+                        totalPage = 0,
+                        images = listOf(PageImage(1, "00001.jpg"), PageImage(2, "00002.jpg")),
+                    )
+                    202L -> ComicRead(
+                        id = cid,
+                        totalPage = 2,
+                        images = listOf(PageImage(2, "00002.jpg"), PageImage(1, "00001.jpg")),
+                    )
+                    else -> ComicRead(
+                        id = cid,
+                        totalPage = 2,
+                        images = listOf(
+                            PageImage(1, "00001.jpg"),
+                            PageImage(2, "00002.jpg"),
+                            PageImage(3, "00003.jpg"),
+                        ),
+                    )
+                }
+            },
+            downloadBytes = { byteArrayOf(7) },
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+        )
+
+        assertEquals(EnqueueResult.Added, repo.enqueue(201, 1, "omitted-total"))
+        assertEquals(EnqueueResult.Added, repo.enqueue(202, 1, "out-of-order"))
+        assertEquals(EnqueueResult.Added, repo.enqueue(203, 1, "lagging-total"))
+        runCurrent()
+
+        assertEquals(DownloadTask.STATUS_DONE, repo.get(201)?.status)
+        assertEquals(2, repo.get(201)?.totalPages)
+        assertEquals(2, repo.get(201)?.completed)
+
+        assertEquals(DownloadTask.STATUS_DONE, repo.get(202)?.status)
+        assertEquals(2, repo.get(202)?.totalPages)
+        assertEquals(listOf("00001", "00002"), repo.get(202)?.keys)
+
+        assertEquals(DownloadTask.STATUS_DONE, repo.get(203)?.status)
+        assertEquals(3, repo.get(203)?.totalPages)
+        assertEquals(3, repo.get(203)?.completed)
+    }
+
+    @Test
+    fun `pre-DONE verification refuses done when a page vanishes or truncates before final persist`() = runTest {
+        val downloads = mutableListOf<String>()
+        var corruptOnce = true
+        val repo = DownloadRepository(
+            root = tmp.root,
+            scope = backgroundScope,
+            comicRead = ::twoPageComic,
+            downloadBytes = { url ->
+                downloads += url
+                if (url.endsWith("2.jpg") && corruptOnce) {
+                    corruptOnce = false
+                    // Simulate page 1 becoming 0 bytes before final DONE check
+                    File(tmp.root, "301/1.bin").writeBytes(ByteArray(0))
+                }
+                byteArrayOf(if (url.endsWith("1.jpg")) 11 else 22)
+            },
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+        )
+
+        assertEquals(EnqueueResult.Added, repo.enqueue(301, 1, "vanish"))
+        runCurrent()
+
+        assertEquals(DownloadTask.STATUS_FAILED, repo.get(301)?.status)
+        assertEquals(1, repo.get(301)?.completed)
+        assertEquals(DownloadRepository.INCOMPLETE_ERROR, repo.get(301)?.error)
+        assertEquals(DownloadTask.STATUS_FAILED, readMetaFile(301).status)
+        assertArrayEquals(byteArrayOf(22), repo.pageFile(301, 2)?.readBytes())
+
+        downloads.clear()
+        assertEquals(EnqueueResult.Added, repo.enqueue(301, 1, "vanish"))
+        runCurrent()
+
+        assertEquals(listOf("301-1.jpg"), downloads)
+        assertEquals(DownloadTask.STATUS_DONE, repo.get(301)?.status)
+        assertEquals(2, repo.get(301)?.completed)
+    }
+
+    @Test
+    fun `historical done tasks are not scanned on cold start and are repaired on demand`() = runTest {
+        val writeCounts = mutableMapOf<Long, Int>()
+        val downloaded = mutableListOf<String>()
+        val failRepairMeta = AtomicBoolean(false)
+
+        // 401: intact done task
+        writeMetaFile(
+            DownloadTask(cid = 401, albumId = 1, title = "intact", totalPages = 2, completed = 2, status = DownloadTask.STATUS_DONE, updatedAt = 400L),
+        )
+        File(tmp.root, "401/1.bin").writeBytes(byteArrayOf(1))
+        File(tmp.root, "401/2.bin").writeBytes(byteArrayOf(2))
+
+        // 402: corrupted done task missing page 2
+        writeMetaFile(
+            DownloadTask(cid = 402, albumId = 1, title = "missing-p2", totalPages = 2, completed = 2, status = DownloadTask.STATUS_DONE, updatedAt = 300L),
+        )
+        File(tmp.root, "402/1.bin").writeBytes(byteArrayOf(10))
+
+        // 403: corrupted done task with 0-byte page 2, repaired via enqueue
+        writeMetaFile(
+            DownloadTask(cid = 403, albumId = 1, title = "zero-p2", totalPages = 2, completed = 2, status = DownloadTask.STATUS_DONE, updatedAt = 200L),
+        )
+        File(tmp.root, "403/1.bin").writeBytes(byteArrayOf(30))
+        File(tmp.root, "403/2.bin").writeBytes(ByteArray(0))
+
+        // 404: corrupted done task with totalPages=0
+        writeMetaFile(
+            DownloadTask(cid = 404, albumId = 1, title = "zero-total", totalPages = 0, completed = 0, status = DownloadTask.STATUS_DONE, updatedAt = 100L),
+        )
+
+        val repo = DownloadRepository(
+            root = tmp.root,
+            scope = backgroundScope,
+            comicRead = ::twoPageComic,
+            downloadBytes = { url ->
+                downloaded += url
+                byteArrayOf(99)
+            },
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+            writeMetaFile = { file, content ->
+                val cid = file.parentFile?.name?.toLongOrNull() ?: -1L
+                if (failRepairMeta.get() && cid == 404L) {
+                    throw IOException("meta write failed")
+                }
+                writeCounts[cid] = (writeCounts[cid] ?: 0) + 1
+                com.jmreader.core.AtomicFile.writeText(file, content)
+            },
+        )
+
+        // Cold start must NOT scan/rewrite historical done tasks
+        repo.awaitReady()
+        assertTrue(writeCounts.isEmpty())
+        assertEquals(DownloadTask.STATUS_DONE, repo.get(401)?.status)
+        assertEquals(DownloadTask.STATUS_DONE, repo.get(402)?.status)
+        assertEquals(DownloadTask.STATUS_DONE, repo.get(403)?.status)
+        assertEquals(DownloadTask.STATUS_DONE, repo.get(404)?.status)
+
+        // On-demand verify on intact task does not rewrite meta.json
+        val intact = repo.verifyCompleted(401).getOrThrow()
+        assertEquals(DownloadTask.STATUS_DONE, intact?.status)
+        assertNull(writeCounts[401])
+
+        // On-demand verify on missing-page task downgrades to FAILED preserving page 1
+        val repaired = repo.verifyCompleted(402).getOrThrow()
+        assertEquals(DownloadTask.STATUS_FAILED, repaired?.status)
+        assertEquals(1, repaired?.completed)
+        assertEquals(DownloadRepository.INCOMPLETE_ERROR, repaired?.error)
+        assertEquals(DownloadTask.STATUS_FAILED, readMetaFile(402).status)
+        assertArrayEquals(byteArrayOf(10), repo.pageFile(402, 1)?.readBytes())
+
+        // Retry via resume downloads only missing page 2
+        assertTrue(repo.resume(402).isSuccess)
+        runCurrent()
+        assertEquals(listOf("402-2.jpg"), downloaded)
+        assertEquals(DownloadTask.STATUS_DONE, repo.get(402)?.status)
+        assertArrayEquals(byteArrayOf(10), repo.pageFile(402, 1)?.readBytes())
+        assertArrayEquals(byteArrayOf(99), repo.pageFile(402, 2)?.readBytes())
+
+        // Direct enqueue on corrupted done task 403 repairs and downloads only page 2
+        downloaded.clear()
+        assertEquals(EnqueueResult.Added, repo.enqueue(403, 1, "zero-p2"))
+        runCurrent()
+        assertEquals(listOf("403-2.jpg"), downloaded)
+        assertEquals(DownloadTask.STATUS_DONE, repo.get(403)?.status)
+        assertArrayEquals(byteArrayOf(30), repo.pageFile(403, 1)?.readBytes())
+        assertArrayEquals(byteArrayOf(99), repo.pageFile(403, 2)?.readBytes())
+
+        // On-demand verify with unwritable meta returns failure and still downgrades memory state
+        failRepairMeta.set(true)
+        assertTrue(repo.verifyCompleted(404).isFailure)
+        assertEquals(DownloadTask.STATUS_FAILED, repo.get(404)?.status)
+        assertNotNull(repo.get(404)?.error)
     }
 
     private fun writeMetaFile(task: DownloadTask) {

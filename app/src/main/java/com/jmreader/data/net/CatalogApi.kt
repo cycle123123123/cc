@@ -1,6 +1,7 @@
 package com.jmreader.data.net
 
 import com.jmreader.core.TtlCache
+import com.jmreader.core.runCatchingCancellable
 import com.jmreader.data.JmRepository
 import com.jmreader.data.local.HomeCache
 import com.jmreader.data.model.AlbumBrief
@@ -11,31 +12,62 @@ import com.jmreader.data.model.ComicRead
 import com.jmreader.data.model.SearchPage
 
 import kotlinx.serialization.builtins.ListSerializer
+/** 按账号会话隔离作品详情缓存：游客为 null，不同登录会话（含同 UID 重登）互不共享。 */
+internal data class AlbumCacheKey(
+    val session: Any?,
+    val albumId: Long,
+)
+
 /**
  * 浏览类只读接口：首页、详情、章节、阅读页、搜索、分类。
  * 缓存仍由 [com.jmreader.data.JmRepository] 构造后传入，容量与 TTL 不变。
  */
 internal class CatalogApi(
     private val fetcher: ApiFetcher,
-    private val albumCache: TtlCache<Long, AlbumDetail>,
+    private val albumCache: TtlCache<AlbumCacheKey, AlbumDetail>,
     private val readCache: TtlCache<Long, ComicRead>,
     private val homeCache: HomeCache,
+    private val currentAccount: () -> Any? = { null },
 ) {
+    private val albumLock = Any()
+    private val albumVersions = mutableMapOf<Long, Long>()
 
     suspend fun latest(page: Int): List<AlbumBrief> {
+        val cacheVersion = if (page == 1) homeCache.nextVersion() else 0L
         val list = fetcher.fetch("latest", mapOf("page" to page.toString()), ListSerializer(AlbumBrief.serializer()))
-        if (page == 1) homeCache.save(list)
+        if (page == 1) {
+            // 缓存写入失败不应影响已成功的网络响应
+            runCatchingCancellable { homeCache.save(list, cacheVersion) }
+        }
         return list
     }
 
     /** 冷启动时先用上次的首页数据垫着，避免一直转圈。 */
-    fun cachedLatest(): List<AlbumBrief>? = homeCache.load()
+    suspend fun cachedLatest(): List<AlbumBrief>? = homeCache.load()
 
     suspend fun album(id: Long): AlbumDetail {
-        albumCache.get(id)?.let { return it }
+        val (requestSession, startVersion) = synchronized(albumLock) {
+            currentAccount() to (albumVersions[id] ?: 0L)
+        }
+        val key = AlbumCacheKey(requestSession, id)
+        albumCache.get(key)?.let { return it }
         val album = fetcher.fetch("album", mapOf("id" to id.toString()), AlbumDetail.serializer())
-        albumCache.put(id, album)
+        synchronized(albumLock) {
+            if (currentAccount() === requestSession && (albumVersions[id] ?: 0L) == startVersion) {
+                albumCache.put(key, album)
+            }
+        }
         return album
+    }
+
+    /** 收藏/点赞成功后失效对应会话的详情缓存，并推进版本号防止在途旧读取回填旧值。 */
+    fun invalidateAlbum(id: Long, expectedSession: Any?) {
+        synchronized(albumLock) {
+            albumCache.remove(AlbumCacheKey(expectedSession, id))
+            if (currentAccount() === expectedSession) {
+                albumVersions[id] = (albumVersions[id] ?: 0L) + 1L
+            }
+        }
     }
 
     suspend fun chapter(id: Long): ChapterInfo =

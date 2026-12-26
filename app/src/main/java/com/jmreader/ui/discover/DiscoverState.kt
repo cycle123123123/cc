@@ -10,9 +10,12 @@ import com.jmreader.data.model.AlbumBrief
 import com.jmreader.data.model.CategoryBlock
 import com.jmreader.data.model.CategoryNode
 import com.jmreader.data.model.WeekOptions
+import com.jmreader.data.model.userMessage
 import com.jmreader.ui.common.PageResult
 import com.jmreader.ui.common.PagedList
 import com.jmreader.ui.common.RefreshPolicy
+
+import kotlinx.coroutines.CancellationException
 /**
  * 發現頁的保活狀態，掛在 [com.jmreader.ui.navigation.AppRoot] 上。
  *
@@ -147,6 +150,25 @@ class TagState {
     var loadedAt: Long = 0L
 }
 
+/** 标识一组唯一的週榜查询条件（类型 + 期数）。 */
+internal data class WeekQuery(
+    val type: String,
+    val period: String,
+)
+
+/** 绑定的週榜成功缓存快照：查询条件、列表数据与成功时间戳始终绑定在一起。 */
+internal data class WeekCacheEntry(
+    val query: WeekQuery,
+    val albums: List<AlbumBrief>,
+    val loadedAt: Long,
+)
+
+/** 标识当前激活的週榜列表请求，防止旧条件或旧重试晚到覆盖最新状态。 */
+internal data class WeekSubmission(
+    val generation: Long,
+    val query: WeekQuery,
+)
+
 /** 週榜 tab：期数/类型选择 + 列表。 */
 class WeekState {
     val options = mutableStateOf<WeekOptions?>(null)
@@ -160,10 +182,130 @@ class WeekState {
     /** 上一次成功拉到期数/类型选项的时间。 */
     var optionsAt: Long = 0L
 
-    /** 上一次真正发起列表请求的 type|period|reloadKey。 */
-    var lastRequestKey: String = ""
+    /** 最近一次成功拉到的列表及其对应条件与时间。 */
+    internal var cache by mutableStateOf<WeekCacheEntry?>(null)
+        private set
 
-    var loadedAt: Long = 0L
+    internal var submitted by mutableStateOf<WeekSubmission?>(null)
+        private set
+
+    val loadedAt: Long
+        get() = cache?.loadedAt ?: 0L
+
+    private var optionsGeneration = 0L
+    private var listGeneration = 0L
+    private var lastHandledReloadKey = 0
+
+    internal fun currentQuery(): WeekQuery = WeekQuery(type.value, period.value)
+
+    internal fun consumeReload(key: Int): Boolean {
+        if (key == lastHandledReloadKey) return false
+        lastHandledReloadKey = key
+        return true
+    }
+
+    internal fun isCacheFreshFor(query: WeekQuery, now: Long): Boolean {
+        val entry = cache ?: return false
+        return entry.query == query &&
+            !RefreshPolicy.isStale(entry.loadedAt, now, RefreshPolicy.ListTtlMs)
+    }
+
+    internal suspend fun loadOptionsIfNeeded(
+        force: Boolean = false,
+        now: () -> Long = System::currentTimeMillis,
+        fetch: suspend () -> WeekOptions,
+    ): Boolean {
+        val currentOptions = options.value
+        val stale = RefreshPolicy.isStale(optionsAt, now(), RefreshPolicy.ListTtlMs)
+        if (!force && currentOptions != null && !stale) return false
+
+        val token = ++optionsGeneration
+        val showingInitialLoading = currentOptions == null
+        if (showingInitialLoading) {
+            loading.value = true
+            error.value = null
+        }
+        return try {
+            val week = fetch()
+            if (token != optionsGeneration) return false
+            options.value = week
+            optionsAt = now()
+            if (type.value.isBlank()) {
+                type.value = week.type.firstOrNull { it.title.isNotBlank() }?.id.orEmpty()
+            }
+            if (period.value.isBlank()) {
+                period.value = week.categories.firstOrNull()?.id.orEmpty()
+            }
+            if (showingInitialLoading) {
+                error.value = null
+                if (period.value.isBlank()) {
+                    loading.value = false
+                }
+            }
+            true
+        } catch (e: CancellationException) {
+            if (token == optionsGeneration && showingInitialLoading) {
+                loading.value = false
+            }
+            throw e
+        } catch (t: Throwable) {
+            if (token == optionsGeneration) {
+                if (options.value == null) {
+                    error.value = t.userMessage()
+                }
+                if (showingInitialLoading) {
+                    loading.value = false
+                }
+            }
+            false
+        }
+    }
+
+    internal suspend fun loadListIfNeeded(
+        force: Boolean = false,
+        now: () -> Long = System::currentTimeMillis,
+        fetch: suspend (WeekQuery) -> List<AlbumBrief>,
+    ): Boolean {
+        val query = currentQuery()
+        if (query.period.isBlank()) return false
+        if (!force && isCacheFreshFor(query, now())) {
+            val entry = cache!!
+            albums.value = entry.albums
+            error.value = null
+            loading.value = false
+            return false
+        }
+
+        val submission = WeekSubmission(++listGeneration, query)
+        submitted = submission
+        // 若当前展示的数据属于别的条件，立刻清空，防止失败/取消时把 A 的列表当成 B 的内容
+        if (cache?.query != query) {
+            albums.value = emptyList()
+        }
+        loading.value = true
+        error.value = null
+
+        return try {
+            val list = fetch(query)
+            if (submitted != submission || currentQuery() != query) return false
+            val timestamp = now()
+            cache = WeekCacheEntry(query = query, albums = list, loadedAt = timestamp)
+            albums.value = list
+            error.value = null
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            if (submitted == submission && currentQuery() == query) {
+                error.value = t.userMessage()
+            }
+            false
+        } finally {
+            if (submitted == submission) {
+                loading.value = false
+            }
+        }
+    }
 }
 
 /** 推薦 tab：随机推荐列表。 */

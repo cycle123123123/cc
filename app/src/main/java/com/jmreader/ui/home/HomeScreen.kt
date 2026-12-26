@@ -63,6 +63,7 @@ import com.jmreader.ui.components.AlbumCard
 import com.jmreader.ui.components.AlbumGrid
 import com.jmreader.ui.components.BindRowAlbumMeta
 import com.jmreader.ui.components.rememberAlbumMeta
+import com.jmreader.ui.components.visibleAlbums
 import com.jmreader.ui.navigation.BottomBarMetrics
 import com.jmreader.ui.theme.IosGroupedBg
 import com.jmreader.ui.theme.IosLabelPrimary
@@ -101,8 +102,12 @@ fun HomeScreen(
         )
     }
 
-    suspend fun refreshLatest() {
+    suspend fun refreshLatest(invalidateCacheRead: Boolean = true) {
+        if (invalidateCacheRead) {
+            state.cacheGuard.onRefreshStarted()
+        }
         if (pager.refresh()) {
+            state.cacheGuard.onNetworkCommitted()
             state.cached = emptyList()
             state.loadedAt = System.currentTimeMillis()
         }
@@ -140,11 +145,27 @@ fun HomeScreen(
             RefreshPolicy.ListTtlMs,
         )
         if (firstLoad || (stale && pager.items.isNotEmpty())) {
-            if (pager.items.isEmpty()) {
-                repo.cachedLatest()?.let { state.cached = it }
+            val cacheJob = if (pager.items.isEmpty()) {
+                val readToken = state.cacheGuard.beginCacheRead()
+                launch {
+                    val cached = repo.cachedLatest()
+                    if (cached != null && state.cacheGuard.canApplyCache(
+                            readToken = readToken,
+                            pagerLoaded = pager.loaded,
+                            pagerItemsEmpty = pager.items.isEmpty(),
+                        )
+                    ) {
+                        state.cached = cached
+                    }
+                }
+            } else {
+                null
             }
             launch { runCatchingCancellable { repo.optimizeHost() } }
-            refreshLatest()
+            refreshLatest(invalidateCacheRead = false)
+            if (pager.loaded) {
+                cacheJob?.cancel()
+            }
         }
     }
 
@@ -284,7 +305,7 @@ fun HomeScreen(
                     }
 
                     sections.forEach { section ->
-                        val visible = section.content.filterNot { ContentFilter.matches(it, blockRules) }
+                        val visible = visibleAlbums(section.content, blockRules, applyBlockFilter = true)
                         if (visible.isNotEmpty()) {
                             item(span = { GridItemSpan(maxLineSpan) }, key = "sec_${section.id}") {
                                 Column(modifier = Modifier.padding(top = 4.dp)) {

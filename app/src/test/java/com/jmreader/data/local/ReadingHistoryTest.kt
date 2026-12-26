@@ -1,5 +1,7 @@
 package com.jmreader.data.local
 
+import java.io.IOException
+
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -540,6 +542,230 @@ class ReadingHistoryTest {
         assertEquals(5, stored[1].page)
     }
 
+    @Test
+    fun `ordinary IOException on save retains snapshot and retries on next flush without spinning`() = runTest {
+        var now = 1_000L
+        var failOnce = true
+        var attempts = 0
+        val storage = FakeHistoryStorage()
+        storage.onWrite = {
+            attempts++
+            if (failOnce) {
+                failOnce = false
+                throw IOException("history disk full")
+            }
+        }
+        val history = ReadingHistory(storage, backgroundScope, debounceMs = 650L, clock = { now++ })
+
+        history.save(1L, 100L, "第一話", 7)
+        history.flush()
+        runCurrent()
+
+        assertEquals(1, attempts)
+        assertEquals(0, storage.writeCalls)
+        assertEquals(7, history.last.value?.page)
+
+        advanceTimeBy(5_000L)
+        runCurrent()
+        assertEquals(1, attempts)
+
+        history.flush()
+        runCurrent()
+        assertEquals(2, attempts)
+        assertEquals(1, storage.writeCalls)
+        assertEquals(7, decodeLast(storage.lastJson)?.page)
+    }
+
+    @Test
+    fun `ordinary IOException on clear retains clear barrier and retries cleanly`() = runTest {
+        var now = 1_000L
+        var failClear = true
+        var attempts = 0
+        val storage = FakeHistoryStorage()
+        val history = ReadingHistory(storage, backgroundScope, debounceMs = 650L, clock = { now++ })
+
+        history.save(1L, 100L, "舊", 9)
+        history.flush()
+        runCurrent()
+        assertEquals(1, storage.writeCalls)
+
+        storage.onWrite = {
+            attempts++
+            if (failClear) {
+                failClear = false
+                throw IOException("clear failed")
+            }
+        }
+        history.clear()
+        runCurrent()
+
+        assertEquals(1, attempts)
+        assertNull(history.last.value)
+        assertTrue(history.history.value.isEmpty())
+        assertNotNull(storage.lastJson)
+
+        advanceTimeBy(5_000L)
+        runCurrent()
+        assertEquals(1, attempts)
+
+        history.flush()
+        runCurrent()
+        assertEquals(2, attempts)
+        assertNull(storage.lastJson)
+        assertNull(storage.historyJson)
+    }
+
+    @Test
+    fun `ordinary IOException on clear followed by save replaces barrier without resurrecting old data`() = runTest {
+        var now = 1_000L
+        var failClear = true
+        val storage = FakeHistoryStorage()
+        val history = ReadingHistory(storage, backgroundScope, debounceMs = 650L, clock = { now++ })
+
+        history.save(1L, 100L, "舊", 9)
+        history.flush()
+        runCurrent()
+
+        storage.onWrite = {
+            if (failClear) {
+                failClear = false
+                throw IOException("clear failed")
+            }
+        }
+        history.clear()
+        runCurrent()
+
+        history.save(2L, 200L, "新", 3)
+        runCurrent()
+
+        assertEquals(2L, decodeLast(storage.lastJson)?.albumId)
+        assertEquals(listOf(2L), decodeHistory(storage.historyJson).map { it.albumId })
+    }
+
+    @Test
+    fun `ordinary IOException on restore retains barrier and retries on next flush`() = runTest {
+        var now = 1_000L
+        var failOnce = true
+        var attempts = 0
+        val storage = FakeHistoryStorage()
+        storage.onWrite = {
+            attempts++
+            if (failOnce) {
+                failOnce = false
+                throw IOException("restore failed")
+            }
+        }
+        val history = ReadingHistory(storage, backgroundScope, debounceMs = 650L, clock = { now++ })
+        val items = listOf(LastRead(albumId = 55L, cid = 550L, title = "恢復", page = 4, updatedAt = 5_000L))
+
+        history.restore(items)
+        runCurrent()
+
+        assertEquals(1, attempts)
+        assertEquals(0, storage.writeCalls)
+        assertEquals(55L, history.last.value?.albumId)
+
+        advanceTimeBy(5_000L)
+        runCurrent()
+        assertEquals(1, attempts)
+
+        history.flush()
+        runCurrent()
+        assertEquals(2, attempts)
+        assertEquals(1, storage.writeCalls)
+        assertEquals(55L, decodeLast(storage.lastJson)?.albumId)
+        assertEquals(listOf(55L), decodeHistory(storage.historyJson).map { it.albumId })
+    }
+
+    @Test
+    fun `ordinary IOException on legacy migration retries on flush and respects clear`() = runTest {
+        val legacyLast = json.encodeToString(
+            LastRead.serializer(),
+            LastRead(albumId = 42L, cid = 420L, title = "舊記錄", page = 7, updatedAt = 1234L),
+        )
+        var failOnce = true
+        val storage = FakeHistoryStorage(lastJson = legacyLast, historyJson = null)
+        storage.onHistoryOnly = {
+            if (failOnce) {
+                failOnce = false
+                throw IOException("migration failed")
+            }
+        }
+        val history = ReadingHistory(storage, backgroundScope, debounceMs = 650L)
+        runCurrent()
+
+        assertEquals(0, storage.historyOnlyCalls)
+        assertEquals(42L, history.history.value.first().albumId)
+
+        history.flush()
+        runCurrent()
+        assertEquals(1, storage.historyOnlyCalls)
+        assertEquals(42L, decodeHistory(storage.historyJson).first().albumId)
+    }
+
+    @Test
+    fun `ordinary IOException interleaved with newer revision cancellation and clear preserves barrier`() = runTest {
+        var now = 1_000L
+        val gate = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        var failFirst = true
+        val storage = FakeHistoryStorage()
+        storage.onWrite = {
+            if (failFirst) {
+                failFirst = false
+                started.complete(Unit)
+                gate.await()
+                throw IOException("stale save failed")
+            }
+        }
+        val history = ReadingHistory(storage, backgroundScope, debounceMs = 650L, clock = { now++ })
+
+        history.save(1L, 100L, "舊", 1)
+        history.flush()
+        runCurrent()
+        started.await()
+
+        // A flush submitted during the failing write must still persist the newer snapshot.
+        history.save(1L, 100L, "新", 8)
+        history.flush()
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(8, history.last.value?.page)
+        assertEquals(8, decodeLast(storage.lastJson)?.page)
+
+        // Now IOException on save while clear barrier arrives, and clear hits CancellationException once
+        val gate2 = CompletableDeferred<Unit>()
+        val started2 = CompletableDeferred<Unit>()
+        var step = 0
+        storage.onWrite = {
+            when (++step) {
+                1 -> {
+                    started2.complete(Unit)
+                    gate2.await()
+                    throw IOException("save failed before clear")
+                }
+                2 -> throw CancellationException("clear cancelled once")
+            }
+        }
+        history.save(2L, 200L, "待清", 4)
+        history.flush()
+        runCurrent()
+        started2.await()
+
+        history.clear()
+        gate2.complete(Unit)
+        history.awaitPending()
+        runCurrent()
+
+        assertNull(history.last.value)
+        assertEquals(8, decodeLast(storage.lastJson)?.page)
+
+        history.flush()
+        runCurrent()
+        assertNull(storage.lastJson)
+        assertNull(storage.historyJson)
+    }
+
     private fun decodeLast(raw: String?): LastRead? =
         raw?.let { json.decodeFromString(LastRead.serializer(), it) }
 
@@ -555,6 +781,7 @@ private class FakeHistoryStorage(
     var writeCalls = 0
     var historyOnlyCalls = 0
     var onWrite: (suspend () -> Unit)? = null
+    var onHistoryOnly: (suspend () -> Unit)? = null
 
     override fun readLast(): String? = lastJson
     override fun readHistory(): String? = historyJson
@@ -568,7 +795,7 @@ private class FakeHistoryStorage(
     }
 
     override suspend fun writeHistoryOnly(historyJson: String) {
-        onWrite?.invoke()
+        onHistoryOnly?.invoke()
         historyOnlyCalls++
         this.historyJson = historyJson
     }

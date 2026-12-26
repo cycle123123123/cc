@@ -27,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 import com.jmreader.data.JmRepository
+import com.jmreader.data.local.BlockRules
 import com.jmreader.data.local.ContentFilter
 import com.jmreader.data.local.metaBadge
 import com.jmreader.data.local.metaTopBadge
@@ -37,6 +38,37 @@ import com.jmreader.ui.navigation.BottomBarMetrics
 import com.jmreader.ui.theme.IosBlue
 import com.jmreader.ui.theme.IosCardWhite
 import com.jmreader.ui.theme.IosPink
+/** 按作品 ID 稳定去重并保留首项，供 Lazy 列表在 UI 边界规避重复 key。 */
+internal fun distinctAlbumsById(albums: List<AlbumBrief>): List<AlbumBrief> {
+    if (albums.size <= 1) return albums
+    val seen = HashSet<String>((albums.size / 0.75f).toInt() + 1)
+    var result: ArrayList<AlbumBrief>? = null
+    for (i in albums.indices) {
+        val album = albums[i]
+        if (!seen.add(album.id)) {
+            if (result == null) {
+                result = ArrayList<AlbumBrief>(albums.size - 1)
+                for (j in 0 until i) {
+                    result.add(albums[j])
+                }
+            }
+        } else if (result != null) {
+            result.add(album)
+        }
+    }
+    return result ?: albums
+}
+
+/** 先执行屏蔽过滤再按 ID 稳定保留首项，保持屏蔽语义与角标/列表 key 一致。 */
+internal fun visibleAlbums(
+    albums: List<AlbumBrief>,
+    rules: BlockRules,
+    applyBlockFilter: Boolean = true,
+): List<AlbumBrief> {
+    val filtered = if (applyBlockFilter) albums.filterNot { ContentFilter.matches(it, rules) } else albums
+    return distinctAlbumsById(filtered)
+}
+
 /**
  * 全站统一的 3 列作品网格：屏蔽过滤、角标、触底自动加载、底部 loading / 重试。
  * 各屏特有的顶部内容用 [header] 传入（首页的继续阅读/分区横滑、搜索计数等）。
@@ -63,7 +95,7 @@ fun AlbumGrid(
     val container = LocalAppContainer.current
     val rules by container.contentFilter.rules.collectAsState()
     val shown = remember(albums, rules, applyBlockFilter) {
-        if (applyBlockFilter) albums.filterNot { ContentFilter.matches(it, rules) } else albums
+        visibleAlbums(albums, rules, applyBlockFilter)
     }
     val shownIds = remember(shown, showMeta) {
         if (showMeta) shown.mapTo(HashSet(shown.size)) { it.id } else emptySet()

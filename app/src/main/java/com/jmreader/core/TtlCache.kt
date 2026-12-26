@@ -37,6 +37,9 @@ class TtlCache<K : Any, V : Any>(
     }
 
     @Synchronized
+    fun remove(key: K): V? = entries.remove(key)?.value
+
+    @Synchronized
     fun clear() {
         entries.clear()
     }

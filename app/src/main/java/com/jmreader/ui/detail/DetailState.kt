@@ -16,6 +16,8 @@ import com.jmreader.data.model.CommentItem
 import com.jmreader.data.model.ForumPage
 import com.jmreader.data.model.SimpleResult
 import com.jmreader.data.model.userMessage
+
+import kotlinx.coroutines.CancellationException
 /**
  * 详情页的状态与动作集合（普通类，不是 ViewModel）。
  *
@@ -49,6 +51,8 @@ class DetailState(
     var authorWorks by mutableStateOf<List<AlbumBrief>>(emptyList())
         private set
 
+    private var loadGeneration = 0L
+
     /** 提交评论的结果：区分「直接忽略」「未登录」「成功」「失败」。 */
     sealed interface PostResult {
         data object Skipped : PostResult
@@ -59,9 +63,14 @@ class DetailState(
 
     /** 加载作品详情与目录；失败写入 [error]（页面自行展示，不弹 Toast）。 */
     suspend fun load(): Result<AlbumDetail> {
+        val sessionAtStart = repo.auth.accountSession
+        val token = ++loadGeneration
         loading = true
         error = null
         val result = runCatchingCancellable { repo.album(albumId) }
+        if (token != loadGeneration || repo.auth.accountSession !== sessionAtStart) {
+            return result
+        }
         result
             .onSuccess { album ->
                 detail = album
@@ -95,7 +104,11 @@ class DetailState(
 
     /** 切换收藏；成功后返回新的收藏状态，供屏幕层选择提示文案。 */
     suspend fun toggleFavorite(): Result<Boolean> {
+        val sessionAtStart = repo.auth.accountSession
         val result = runCatchingCancellable { repo.toggleFavorite(albumId) }
+        if (result.isSuccess && (sessionAtStart == null || repo.auth.accountSession !== sessionAtStart)) {
+            throw CancellationException("帳號已切換")
+        }
         result.onSuccess { toggled ->
             isFavorite = when (toggled.type) {
                 "add" -> true
@@ -106,6 +119,7 @@ class DetailState(
                 albumId.toString(),
                 detail?.author?.joinToString(" ") ?: "",
                 isFavorite,
+                expectedUid = sessionAtStart?.uid,
             )
         }
         return result.map { isFavorite }
@@ -114,11 +128,16 @@ class DetailState(
     /** 点赞；失败由屏幕层提示。 */
     suspend fun toggleLike(): Result<Unit> {
         val album = detail ?: return Result.success(Unit)
+        val sessionAtStart = repo.auth.accountSession
         return runCatchingCancellable { repo.toggleLike(albumId) }
             .map {
-                detail = album.copy(
-                    liked = !album.liked,
-                    likes = (album.likes + if (album.liked) -1 else 1).coerceAtLeast(0),
+                if (sessionAtStart == null || repo.auth.accountSession !== sessionAtStart) {
+                    throw CancellationException("帳號已切換")
+                }
+                val current = detail ?: album
+                detail = current.copy(
+                    liked = !current.liked,
+                    likes = (current.likes + if (current.liked) -1 else 1).coerceAtLeast(0),
                 )
             }
     }

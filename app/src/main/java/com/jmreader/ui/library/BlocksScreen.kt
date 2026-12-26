@@ -24,6 +24,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,7 +40,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 import com.jmreader.data.JmRepository
+import com.jmreader.data.model.userMessage
 import com.jmreader.ui.common.LocalAppContainer
+import com.jmreader.ui.common.rememberToaster
 import com.jmreader.ui.components.IosNavigationBar
 import com.jmreader.ui.components.IosSwitch
 import com.jmreader.ui.components.IosTextField
@@ -51,16 +54,29 @@ import com.jmreader.ui.theme.IosLabelPrimary
 import com.jmreader.ui.theme.IosLabelSecondary
 import com.jmreader.ui.theme.IosSeparator
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 @Composable
 fun BlocksScreen(repo: JmRepository, onBack: () -> Unit) {
     val container = LocalAppContainer.current
     val filter = container.contentFilter
     val rules by filter.rules.collectAsState()
+    val member by repo.auth.member.collectAsState()
+    val accountSession = repo.auth.accountSession
+    val toast = rememberToaster()
     var input by remember { mutableStateOf("") }
     var syncing by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf(0 to 0) }
+    var syncError by remember { mutableStateOf<String?>(null) }
+    var syncNotice by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(member?.uid, accountSession) {
+        syncing = false
+        progress = 0 to 0
+        syncError = null
+        syncNotice = null
+    }
 
     Scaffold(
         containerColor = IosGroupedBg,
@@ -133,15 +149,47 @@ fun BlocksScreen(repo: JmRepository, onBack: () -> Unit) {
                             enabled = !syncing,
                             shape = CircleShape,
                             onClick = {
+                                val sessionAtStart = accountSession
+                                if (sessionAtStart == null) {
+                                    val msg = "請先登入後再同步收藏"
+                                    syncError = msg
+                                    syncNotice = null
+                                    toast(msg)
+                                    return@Button
+                                }
                                 syncing = true
+                                syncError = null
+                                syncNotice = null
                                 progress = 0 to 0
                                 scope.launch {
-                                    runCatching {
-                                        filter.syncFromFavorites(repo) { loaded, total ->
-                                            progress = loaded to total
+                                    try {
+                                        val result = filter.syncFromFavorites(repo) { loaded, total ->
+                                            if (repo.auth.accountSession === sessionAtStart) {
+                                                progress = loaded to total
+                                            }
+                                        }
+                                        if (repo.auth.accountSession === sessionAtStart) {
+                                            if (result.truncated) {
+                                                val msg = "已同步前 ${result.maxPages} 頁（${result.count}/${result.total} 部），超出上限部分未收錄"
+                                                syncNotice = msg
+                                                toast(msg, long = true)
+                                            } else {
+                                                toast("已同步 ${result.count} 部收藏")
+                                            }
+                                        }
+                                    } catch (_: CancellationException) {
+                                        // 账号切换或页面退出导致的取消，不提示错误
+                                    } catch (t: Throwable) {
+                                        if (repo.auth.accountSession === sessionAtStart) {
+                                            val msg = "同步收藏失敗：${t.userMessage()}"
+                                            syncError = msg
+                                            toast(msg, long = true)
+                                        }
+                                    } finally {
+                                        if (repo.auth.accountSession === sessionAtStart) {
+                                            syncing = false
                                         }
                                     }
-                                    syncing = false
                                 }
                             },
                         ) {
@@ -167,6 +215,20 @@ fun BlocksScreen(repo: JmRepository, onBack: () -> Unit) {
                                 modifier = Modifier.padding(start = 12.dp),
                             )
                         }
+                    }
+                    syncError?.let { msg ->
+                        Text(
+                            text = msg,
+                            color = MaterialTheme.colorScheme.error,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    syncNotice?.let { msg ->
+                        Text(
+                            text = msg,
+                            color = IosLabelSecondary,
+                            fontSize = 12.sp,
+                        )
                     }
                 }
             }

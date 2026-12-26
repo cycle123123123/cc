@@ -56,7 +56,8 @@ fun DetailScreen(
     val toast = rememberToaster()
     val scope = rememberCoroutineScope()
     // 状态挂在 albumId 上：换作品整块重建
-    val state = remember(albumId) { DetailState(albumId, container) }
+    val member by repo.auth.member.collectAsState()
+    val state = remember(albumId, member?.uid, repo.auth.accountSession) { DetailState(albumId, container) }
 
     var detailTab by remember { mutableIntStateOf(0) }
     var reloadKey by remember { mutableIntStateOf(0) }
@@ -73,7 +74,6 @@ fun DetailScreen(
     val displayChapters = if (chaptersReversed) chapters.asReversed() else chapters
     val forum = state.forum
 
-    val member by repo.auth.member.collectAsState()
     val loggedIn = member != null
 
     // 續讀：優先取本作品的 history 記錄，last 只作兜底；記錄的章節必須還在目錄裡才啟用，
@@ -103,8 +103,8 @@ fun DetailScreen(
         if (detailTab > tabs.lastIndex) detailTab = 0
     }
 
-    LaunchedEffect(albumId, reloadKey) { state.load() }
-    LaunchedEffect(albumId) { state.refreshComments() }
+    LaunchedEffect(state, reloadKey) { state.load() }
+    LaunchedEffect(state) { state.refreshComments() }
     // 同作者其它作品：詳情載入後查一次，失敗或空結果整塊不渲染
     LaunchedEffect(state.detail?.id) { state.loadAuthorWorks() }
 

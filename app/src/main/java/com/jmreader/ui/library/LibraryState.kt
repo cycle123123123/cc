@@ -68,6 +68,9 @@ class LibraryState {
     /** 当前数据所属账号；换账号时清空上一个人的收藏/历史缓存。 */
     var uid: String = ""
 
+    /** 最近一次已登录账号 UID，用于区分首次进入/同 UID 重登与真实换账号。 */
+    private var lastAccountUid: String = ""
+
     internal var accountSession: Any? = null
         private set
 
@@ -82,6 +85,7 @@ class LibraryState {
 
     internal fun syncAccount(uid: String, accountSession: Any?) {
         if (this.accountSession === accountSession && this.uid == uid) return
+        val uidChanged = lastAccountUid.isNotEmpty() && uid.isNotEmpty() && lastAccountUid != uid
         favoritesPaged?.reset()
         historyPaged?.reset()
         favoritesSubmission = null
@@ -92,6 +96,18 @@ class LibraryState {
         historyAt = 0L
         folders.value = emptyList()
         loadedFolder.value = null
+        // 账号/会话切换时关闭旧会话的收藏夹写操作弹窗和目标，避免对新会话误操作
+        showFolders.value = false
+        newFolderName.value = ""
+        renameTarget.value = null
+        renameText.value = ""
+        moveTarget.value = null
+        if (uidChanged) {
+            folderId.value = ""
+            query.value = ""
+            searchOpen.value = false
+        }
+        if (uid.isNotEmpty()) lastAccountUid = uid
         this.uid = uid
         this.accountSession = accountSession
     }
@@ -223,6 +239,7 @@ class LibraryState {
         fetch: suspend (page: Int, folderId: String) -> FavoritePage,
     ): Boolean {
         if (accountSession == null || currentAccount() !== accountSession) return false
+        syncAccount(uid, accountSession)
         val targetFolder = folderId.value
         val submission = ensureFavoritesSubmission(
             uid = uid,

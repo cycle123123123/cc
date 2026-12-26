@@ -412,4 +412,122 @@ class LibraryPaginationTest {
         assertEquals("F2", state.folderId.value)
         assertEquals(listOf("F1", "F2", "F2", "F2"), requestedFolders)
     }
+
+    @Test
+    fun `switching uid clears folder query search and folder dialogs so first B request is all`() = runTest {
+        val state = LibraryState().apply {
+            folderId.value = "folder-A"
+            query.value = "author-A"
+            searchOpen.value = true
+            showFolders.value = true
+            newFolderName.value = "New A"
+            renameTarget.value = FolderItem("folder-A", "A")
+            renameText.value = "Renamed A"
+            moveTarget.value = AlbumBrief(id = "a-1", name = "Work A")
+        }
+        val sessionA = Any()
+        val sessionB = Any()
+        var currentAccount: Any? = sessionA
+        val requests = mutableListOf<Pair<String, String>>()
+
+        suspend fun fetch(uid: String, page: Int, fid: String): FavoritePage {
+            requests += uid to fid
+            return FavoritePage(
+                list = listOf(AlbumBrief(id = "$uid-$fid-$page")),
+                folderList = listOf(FolderItem("$uid-f", "Folder $uid")),
+                total = "1",
+            )
+        }
+
+        // 首次进入 A：保留预设 folderId（不误清首次进入状态）
+        assertTrue(
+            state.loadFavoritesIfNeeded(
+                uid = "A",
+                accountSession = sessionA,
+                currentAccount = { currentAccount },
+                onAuthError = {},
+            ) { page, fid -> fetch("A", page, fid) },
+        )
+        assertEquals(listOf("A" to "folder-A"), requests)
+        assertEquals("folder-A", state.folderId.value)
+
+        // 不先调 syncAccount，直接以 B 调 loadFavoritesIfNeeded：必须先同步清旧状态，首个 B 请求必须是 ""
+        currentAccount = sessionB
+        assertTrue(
+            state.loadFavoritesIfNeeded(
+                uid = "B",
+                accountSession = sessionB,
+                currentAccount = { currentAccount },
+                onAuthError = {},
+            ) { page, fid -> fetch("B", page, fid) },
+        )
+        assertEquals(listOf("A" to "folder-A", "B" to ""), requests)
+        assertEquals("", state.folderId.value)
+        assertEquals("", state.query.value)
+        assertFalse(state.searchOpen.value)
+        assertFalse(state.showFolders.value)
+        assertEquals("", state.newFolderName.value)
+        assertNull(state.renameTarget.value)
+        assertEquals("", state.renameText.value)
+        assertNull(state.moveTarget.value)
+        assertEquals(listOf("B--1"), state.favoritesPaged?.items?.map { it.id })
+        assertEquals(listOf("Folder B"), state.folders.value.map { it.name })
+    }
+
+    @Test
+    fun `same uid re-login preserves folder and search state while closing stale dialogs`() = runTest {
+        val state = LibraryState().apply {
+            folderId.value = "F1"
+            query.value = "kw"
+            searchOpen.value = true
+            showFolders.value = true
+            newFolderName.value = "Draft"
+            renameTarget.value = FolderItem("F1", "F1")
+            renameText.value = "Draft Rename"
+            moveTarget.value = AlbumBrief(id = "1", name = "Work")
+        }
+        val session1 = Any()
+        val session2 = Any()
+        var currentAccount: Any? = session1
+        val requestedFolders = mutableListOf<String>()
+
+        assertTrue(
+            state.loadFavoritesIfNeeded("u1", session1, { currentAccount }, onAuthError = {}) { _, fid ->
+                requestedFolders += fid
+                FavoritePage(listOf(AlbumBrief(id = "s1")), listOf(FolderItem("F1", "S1")), "1")
+            },
+        )
+        // 模拟登出再以同 UID 重登（经 syncAccount("", null) 再 syncAccount("u1", session2)）
+        currentAccount = null
+        state.syncAccount("", null)
+        assertFalse(state.showFolders.value)
+        assertEquals("", state.newFolderName.value)
+        assertNull(state.renameTarget.value)
+        assertEquals("", state.renameText.value)
+        assertNull(state.moveTarget.value)
+
+        currentAccount = session2
+        assertTrue(
+            state.loadFavoritesIfNeeded("u1", session2, { currentAccount }, onAuthError = {}) { _, fid ->
+                requestedFolders += fid
+                FavoritePage(listOf(AlbumBrief(id = "s2")), listOf(FolderItem("F1", "S2")), "1")
+            },
+        )
+        assertEquals(listOf("F1", "F1"), requestedFolders)
+        assertEquals("F1", state.folderId.value)
+        assertEquals("kw", state.query.value)
+        assertTrue(state.searchOpen.value)
+        assertEquals(listOf("S2"), state.folders.value.map { it.name })
+
+        // 若登出后切换成另一个 UID B，仍然必须清理旧账号 folderId/query/searchOpen，首请求为 ""
+        currentAccount = Any()
+        state.loadFavoritesIfNeeded("u2", currentAccount, { currentAccount }, onAuthError = {}) { _, fid ->
+            requestedFolders += fid
+            FavoritePage(listOf(AlbumBrief(id = "u2")), listOf(FolderItem("F2", "U2")), "1")
+        }
+        assertEquals(listOf("F1", "F1", ""), requestedFolders)
+        assertEquals("", state.folderId.value)
+        assertEquals("", state.query.value)
+        assertFalse(state.searchOpen.value)
+    }
 }

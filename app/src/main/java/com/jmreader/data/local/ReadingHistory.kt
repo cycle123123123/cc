@@ -3,8 +3,7 @@ package com.jmreader.data.local
 import android.content.Context
 import android.content.SharedPreferences
 
-import com.jmreader.core.runCatchingCancellable
-
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -64,7 +63,10 @@ private class SharedPrefsHistoryStorage(
  * - 连续翻页在 [debounceMs]（默认 650ms）窗口内合并为一次后台串行写入，
  *   且 `last_read` 与 `history_list` 合并为单次 `edit/apply`；
  * - [flush]（退出、切话、正常 `ON_STOP`）立即取消等待并提交到同一后台串行队列（不做主线程同步重 I/O）；
- * - 若在后台写入完成前进程被强杀或断电，尚未执行的异步写入仍可能丢失（区别于正常生命周期 flush）。
+ * - `SharedPreferences.Editor.apply()` 仅表示已接受入内存并排队异步写盘，**不**代表磁盘持久化已完成；
+ *   若在后台写入完成前进程被强杀或断电，尚未执行的异步写入仍可能丢失（区别于正常生命周期 flush）；
+ * - 若底层写入抛出普通异常（如 `IOException`），失败快照会保留在后台队列中等待下次 `flush`
+ *   或后续写入重试，不会立即自旋或让未处理异常逃出后台协程。
  */
 class ReadingHistory internal constructor(
     private val storage: HistoryStorage,
@@ -313,22 +315,20 @@ class ReadingHistory internal constructor(
                 }
                 if (!skip) {
                     try {
-                        runCatchingCancellable {
-                            when {
-                                op.writeLast -> if (op.removeHistory || historyJson != null) {
-                                    storage.write(lastJson, historyJson)
-                                }
-                                historyJson != null -> storage.writeHistoryOnly(historyJson)
+                        when {
+                            op.writeLast -> if (op.removeHistory || historyJson != null) {
+                                storage.write(lastJson, historyJson)
                             }
+                            historyJson != null -> storage.writeHistoryOnly(historyJson)
                         }
-                    } catch (t: Throwable) {
+                    } catch (e: CancellationException) {
                         failedOp = op
-                        synchronized(lock) {
-                            if (pendingOp == null && op.revision >= barrierRevision) {
-                                pendingOp = op
-                            }
-                        }
-                        throw t
+                        requeueIfCurrent(op)
+                        throw e
+                    } catch (_: Throwable) {
+                        failedOp = op
+                        requeueIfCurrent(op)
+                        break
                     }
                 }
             }
@@ -350,6 +350,14 @@ class ReadingHistory internal constructor(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    private fun requeueIfCurrent(op: PendingWrite) {
+        synchronized(lock) {
+            if (pendingOp == null && op.revision >= barrierRevision) {
+                pendingOp = op
             }
         }
     }

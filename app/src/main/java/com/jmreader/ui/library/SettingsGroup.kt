@@ -46,8 +46,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+import com.jmreader.core.runCatchingCancellable
 import com.jmreader.data.local.BackupData
 import com.jmreader.data.local.BackupManager
+import com.jmreader.data.local.BackupRestoreOutcome
 import com.jmreader.ui.common.LocalAppContainer
 import com.jmreader.ui.common.rememberToaster
 import com.jmreader.ui.theme.IosBlue
@@ -59,7 +61,35 @@ import com.jmreader.ui.theme.IosPink
 import com.jmreader.ui.theme.IosSeparator
 import com.jmreader.ui.theme.ThemeMode
 
+import java.io.OutputStream
+
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * 可測試的備份匯出入口：在後台執行與導入一致的欄位約束與 5 MiB 編碼後位元組上限檢查，
+ * 僅在校驗與編碼皆通過後才開啟輸出流寫入，避免寫出無法導入的備份檔。
+ */
+internal suspend fun exportBackup(
+    collect: () -> BackupData,
+    openOutputStream: () -> OutputStream?,
+    maxBytes: Int = BackupManager.MAX_BACKUP_BYTES,
+    computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+): Result<Unit> = runCatchingCancellable {
+    val snapshot = collect()
+    val bytes = withContext(computeDispatcher) {
+        BackupManager.encodeForExport(snapshot, maxBytes = maxBytes)
+    }
+    withContext(ioDispatcher) {
+        openOutputStream()?.use { out ->
+            out.write(bytes)
+            out.flush()
+        } ?: error("無法寫入備份檔")
+    }
+}
 /**
  * 「工具與設定」分組：未登入 / 已登入共用，四項入口保持一致。
  * [versionName] 只作為「檢查更新」行的右側附註，不影響點擊行為。
@@ -83,20 +113,16 @@ internal fun SettingsGroup(
     var showBackupDialog by remember { mutableStateOf(false) }
     var pendingRestore by remember { mutableStateOf<BackupData?>(null) }
 
-    // 备份额外状态：SAF 选择路径后异步读写，避免主线程做大文件 IO
+    // 备份额外状态：SAF 选择路径后后台按字节限量读取与编解码，避免阻塞主线程或 OOM
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            val result = runCatching {
-                val text = container.exportBackupJson()
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)?.use {
-                        it.write(text.toByteArray(Charsets.UTF_8))
-                    } ?: error("無法寫入備份檔")
-                }
-            }
+            val result = exportBackup(
+                collect = { container.collectBackupData() },
+                openOutputStream = { context.contentResolver.openOutputStream(uri) },
+            )
             toast(result.fold({ "已匯出備份" }, { "匯出失敗：${it.message ?: "未知錯誤"}" }))
         }
     }
@@ -106,11 +132,14 @@ internal fun SettingsGroup(
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            runCatching {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val text = context.contentResolver.openInputStream(uri)?.bufferedReader()
-                        ?.use { it.readText() } ?: error("無法讀取備份檔")
-                    BackupManager.decodeForRestore(text)
+            runCatchingCancellable {
+                val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        BackupManager.readBoundedBytes(input)
+                    } ?: error("無法讀取備份檔")
+                }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    BackupManager.decodeForRestore(bytes)
                 }
             }.onSuccess { pendingRestore = it }
                 .onFailure { toast("恢復失敗：${it.message ?: "格式不正確"}") }
@@ -210,9 +239,12 @@ internal fun SettingsGroup(
                 confirmButton = {
                     TextButton(onClick = {
                         pendingRestore = null
-                        runCatching { container.restoreBackup(backup) }
-                            .onSuccess { toast("已恢復 $it 條數據") }
-                            .onFailure { toast("恢復失敗：${it.message ?: "未知錯誤"}") }
+                        val message = when (val outcome = container.restoreBackup(backup)) {
+                            is BackupRestoreOutcome.Queued -> outcome.message()
+                            is BackupRestoreOutcome.Applied -> outcome.message()
+                            is BackupRestoreOutcome.Failed -> outcome.message()
+                        }
+                        toast(message)
                     }) { Text("覆蓋並恢復") }
                 },
                 dismissButton = {

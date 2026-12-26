@@ -28,6 +28,7 @@ import com.jmreader.data.model.SimpleResult
 import com.jmreader.data.model.WeekOptions
 import com.jmreader.data.model.WeekPage
 import com.jmreader.data.net.AccountApi
+import com.jmreader.data.net.AlbumCacheKey
 import com.jmreader.data.net.ApiClient
 import com.jmreader.data.net.BrowseApi
 import com.jmreader.data.net.CatalogApi
@@ -93,10 +94,16 @@ class JmRepository(context: Context) {
 
     private val browse = BrowseApi(api)
 
-    private val albumCache = TtlCache<Long, AlbumDetail>(16, ALBUM_TTL_MS)
+    private val albumCache = TtlCache<AlbumCacheKey, AlbumDetail>(16, ALBUM_TTL_MS)
     private val readCache = TtlCache<Long, ComicRead>(8, READ_TTL_MS)
 
-    private val catalog = CatalogApi(api, albumCache, readCache, HomeCache(appContext.filesDir, json))
+    private val catalog = CatalogApi(
+        fetcher = api,
+        albumCache = albumCache,
+        readCache = readCache,
+        homeCache = HomeCache(appContext.filesDir, json),
+        currentAccount = { auth.accountSession },
+    )
 
     private val account = AccountApi(api, api::authedForm, api::authedFormRaw, json)
 
@@ -126,7 +133,7 @@ class JmRepository(context: Context) {
     suspend fun latest(page: Int): List<AlbumBrief> = catalog.latest(page)
 
     /** 冷启动时先用上次的首页数据垫着，避免一直转圈。 */
-    fun cachedLatest(): List<AlbumBrief>? = catalog.cachedLatest()
+    suspend fun cachedLatest(): List<AlbumBrief>? = catalog.cachedLatest()
 
     suspend fun album(id: Long): AlbumDetail = catalog.album(id)
 
@@ -171,7 +178,12 @@ class JmRepository(context: Context) {
     suspend fun history(page: Int): HistoryPage = account.history(page)
 
     /** 收藏 / 取消收藏（toggle），返回 type = add / remove。 */
-    suspend fun toggleFavorite(aid: Long): FavoriteToggleResult = account.toggleFavorite(aid)
+    suspend fun toggleFavorite(aid: Long): FavoriteToggleResult {
+        val sessionAtStart = auth.accountSession
+        return account.toggleFavorite(aid).also {
+            catalog.invalidateAlbum(aid, sessionAtStart ?: auth.accountSession)
+        }
+    }
 
     suspend fun addFavoriteFolder(name: String): SimpleResult = account.addFavoriteFolder(name)
 
@@ -193,10 +205,20 @@ class JmRepository(context: Context) {
     suspend fun creatorWorks(authorId: String, page: Int): List<CreatorWork> = browse.creatorWorks(authorId, page)
 
     /** 收藏 / 取消收藏。接口为 POST favorite，form 里带 aid。 */
-    suspend fun addFavorite(aid: Long): Boolean = account.addFavorite(aid)
+    suspend fun addFavorite(aid: Long): Boolean {
+        val sessionAtStart = auth.accountSession
+        return account.addFavorite(aid).also {
+            catalog.invalidateAlbum(aid, sessionAtStart ?: auth.accountSession)
+        }
+    }
 
     /** 点赞（切换）。接口为 POST like，form 里带 id。 */
-    suspend fun toggleLike(aid: Long): Boolean = account.toggleLike(aid)
+    suspend fun toggleLike(aid: Long): Boolean {
+        val sessionAtStart = auth.accountSession
+        return account.toggleLike(aid).also {
+            catalog.invalidateAlbum(aid, sessionAtStart ?: auth.accountSession)
+        }
+    }
 
     /** 发表评论 / 回复（需要登录）。接口为 POST comment。 */
     suspend fun postComment(aid: Long, content: String, parentCommentId: String? = null): Boolean =

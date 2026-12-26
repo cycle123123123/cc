@@ -67,6 +67,7 @@ import com.jmreader.data.model.ChapterEntry
 import com.jmreader.ui.common.formatEpochSeconds
 import com.jmreader.ui.common.rememberToaster
 import com.jmreader.ui.components.AlbumCard
+import com.jmreader.ui.components.distinctAlbumsById
 import com.jmreader.ui.reader.ZoomablePage
 import com.jmreader.ui.reader.savePageToGallery
 import com.jmreader.ui.theme.IosBlue
@@ -533,6 +534,7 @@ internal fun SameAuthorSection(
     onOpen: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val uniqueWorks = remember(works) { distinctAlbumsById(works) }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -553,7 +555,7 @@ internal fun SameAuthorSection(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.padding(top = 10.dp),
         ) {
-            items(items = works, key = { it.id }) { work ->
+            items(items = uniqueWorks, key = { it.id }) { work ->
                 Box(Modifier.width(96.dp)) {
                     AlbumCard(
                         repo = repo,

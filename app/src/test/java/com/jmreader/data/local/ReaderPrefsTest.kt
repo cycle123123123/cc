@@ -1,5 +1,7 @@
 package com.jmreader.data.local
 
+import java.io.IOException
+
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -484,6 +486,216 @@ class ReaderPrefsTest {
         advanceTimeBy(650L)
         runCurrent()
         assertEquals(6, storage.data["progress_200"])
+    }
+
+    @Test
+    fun `ordinary IOException on progress and bookmark retains batch and retries on next flush without spinning`() = runTest {
+        var failRemaining = 1
+        var attempts = 0
+        val storage = FakeReaderPrefsStorage()
+        storage.onApply = {
+            attempts++
+            if (failRemaining > 0) {
+                failRemaining--
+                throw IOException("disk full")
+            }
+        }
+        val prefs = ReaderPrefs(storage, backgroundScope, debounceMs = 650L)
+
+        prefs.saveProgress(101L, 9)
+        prefs.saveBookmark(101L, 4)
+        runCurrent()
+
+        // Fails once, does not escape launch, does not spin, keeps memory readable
+        assertEquals(1, attempts)
+        assertEquals(0, storage.applyCalls)
+        assertEquals(9, prefs.progress(101L))
+        assertEquals(4, prefs.bookmark(101L))
+        assertEquals(mapOf("101" to 9), prefs.exportProgress())
+        assertEquals(mapOf("101" to 4), prefs.exportBookmarks())
+
+        advanceTimeBy(5_000L)
+        runCurrent()
+        assertEquals(1, attempts)
+
+        // Next flush retries and persists both progress and bookmark
+        prefs.flush()
+        runCurrent()
+        assertEquals(2, attempts)
+        assertEquals(1, storage.applyCalls)
+        assertEquals(9, storage.data["progress_101"])
+        assertEquals(4, storage.data["bookmark_101"])
+    }
+
+    @Test
+    fun `ordinary IOException on restore retains barrier and retries on next flush or later save`() = runTest {
+        var failRestore = true
+        var restoreAttempts = 0
+        val storage = FakeReaderPrefsStorage(initial = mutableMapOf("progress_100" to 8, "bookmark_100" to 2))
+        storage.onRestore = {
+            restoreAttempts++
+            if (failRestore) {
+                failRestore = false
+                throw IOException("restore io failed")
+            }
+        }
+        val prefs = ReaderPrefs(storage, backgroundScope, debounceMs = 650L)
+
+        prefs.restoreProgress(progress = mapOf("300" to 4), bookmarks = mapOf("300" to 1))
+        runCurrent()
+
+        assertEquals(1, restoreAttempts)
+        assertEquals(0, storage.restoreCalls)
+        assertEquals(0, prefs.progress(100L))
+        assertEquals(4, prefs.progress(300L))
+        assertEquals(1, prefs.bookmark(300L))
+
+        advanceTimeBy(5_000L)
+        runCurrent()
+        assertEquals(1, restoreAttempts)
+
+        // Subsequent save retries restore barrier BEFORE applying new progress
+        prefs.saveProgress(301L, 6)
+        advanceTimeBy(650L)
+        runCurrent()
+        assertEquals(2, restoreAttempts)
+        assertEquals(1, storage.restoreCalls)
+        assertEquals(1, storage.applyCalls)
+        assertEquals(listOf("restore:{300=4}", "apply:{301=6}"), storage.events)
+        assertNull(storage.data["progress_100"])
+        assertNull(storage.data["bookmark_100"])
+        assertEquals(4, storage.data["progress_300"])
+        assertEquals(1, storage.data["bookmark_300"])
+        assertEquals(6, storage.data["progress_301"])
+    }
+
+    @Test
+    fun `ordinary IOException on old save does not overwrite newer revision or restore barrier`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        var failFirst = true
+        val storage = FakeReaderPrefsStorage()
+        storage.onApply = {
+            if (failFirst) {
+                failFirst = false
+                started.complete(Unit)
+                gate.await()
+                throw IOException("stale apply failed")
+            }
+        }
+        val prefs = ReaderPrefs(storage, backgroundScope, debounceMs = 650L)
+
+        prefs.saveProgress(101L, 5)
+        prefs.flush()
+        runCurrent()
+        started.await()
+
+        // Newer revision on same cid (undue) arrives while old batch is in flight
+        prefs.saveProgress(101L, 12)
+        gate.complete(Unit)
+        runCurrent()
+
+        assertEquals(12, prefs.progress(101L))
+        assertEquals(0, storage.applyCalls)
+
+        advanceTimeBy(650L)
+        runCurrent()
+        assertEquals(1, storage.applyCalls)
+        assertEquals(12, storage.data["progress_101"])
+
+        // Now test IOException interleaved with CancellationException and newer restore barrier
+        val restoreStarted = CompletableDeferred<Unit>()
+        val restoreGate = CompletableDeferred<Unit>()
+        var attempt = 0
+        storage.onApply = {
+            when (++attempt) {
+                1 -> {
+                    restoreStarted.complete(Unit)
+                    restoreGate.await()
+                    throw IOException("io during restore")
+                }
+            }
+        }
+        var cancelOnce = true
+        storage.onRestore = {
+            if (cancelOnce) {
+                cancelOnce = false
+                throw CancellationException("cancel restore once")
+            }
+        }
+
+        prefs.saveProgress(101L, 99)
+        prefs.flush()
+        runCurrent()
+        restoreStarted.await()
+
+        prefs.restoreProgress(progress = mapOf("500" to 3), bookmarks = mapOf("500" to 2))
+        restoreGate.complete(Unit)
+        prefs.awaitPending()
+        runCurrent()
+
+        // Restore barrier ran immediately after IOException, was cancelled once, and stayed retained
+        assertEquals(0, storage.restoreCalls)
+        assertEquals(0, prefs.progress(101L))
+        assertEquals(3, prefs.progress(500L))
+        assertEquals(2, prefs.bookmark(500L))
+
+        // Next flush finishes the retained restore without resurrecting 101=99
+        prefs.flush()
+        runCurrent()
+        assertEquals(1, storage.restoreCalls)
+        assertNull(storage.data["progress_101"])
+        assertEquals(3, storage.data["progress_500"])
+        assertEquals(2, storage.data["bookmark_500"])
+    }
+
+    @Test
+    fun `ordinary IOException on restore followed by in-flight bookmark preserves barrier ordering`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        var failOnce = true
+        var restoreAttempts = 0
+        val storage = FakeReaderPrefsStorage(initial = mutableMapOf("progress_99" to 1))
+        storage.onRestore = {
+            restoreAttempts++
+            if (failOnce) {
+                failOnce = false
+                started.complete(Unit)
+                gate.await()
+                throw IOException("restore failed")
+            }
+        }
+        val prefs = ReaderPrefs(storage, backgroundScope, debounceMs = 650L)
+
+        prefs.restoreProgress(progress = mapOf("400" to 2), bookmarks = emptyMap())
+        runCurrent()
+        started.await()
+
+        prefs.saveBookmark(400L, 1)
+        gate.complete(Unit)
+        runCurrent()
+
+        // No spin after IOException; bookmark must NOT bypass failed restore
+        assertEquals(1, restoreAttempts)
+        assertEquals(0, storage.restoreCalls)
+        assertEquals(0, storage.applyCalls)
+        assertEquals(2, prefs.progress(400L))
+        assertEquals(1, prefs.bookmark(400L))
+
+        advanceTimeBy(5_000L)
+        runCurrent()
+        assertEquals(1, restoreAttempts)
+
+        // Next flush applies restore first, then bookmark
+        prefs.flush()
+        runCurrent()
+        assertEquals(2, restoreAttempts)
+        assertEquals(1, storage.restoreCalls)
+        assertEquals(1, storage.applyCalls)
+        assertEquals(listOf("restore:{400=2}", "apply:{}|{400=1}"), storage.events)
+        assertNull(storage.data["progress_99"])
+        assertEquals(2, storage.data["progress_400"])
+        assertEquals(1, storage.data["bookmark_400"])
     }
 }
 

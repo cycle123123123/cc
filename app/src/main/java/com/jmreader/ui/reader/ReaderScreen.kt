@@ -58,11 +58,10 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -90,9 +89,9 @@ fun ReaderScreen(
     val container = LocalAppContainer.current
     val readerPrefs = container.readerPrefs
 
-    // 阅读统计：本话停留时长 + 实际看过的页数（少于 5 秒且没翻页的会话丢弃）
+    // 阅读统计：单调时钟仅累计本话活跃、前台、可读时长（少于 5 秒且没翻页的会话丢弃）
     val readingStats = container.readingStats
-    val sessionStart = remember(cid) { SystemClock.elapsedRealtime() }
+    val sessionTimer = remember(cid) { ReaderSessionTimer(SystemClock::elapsedRealtime) }
     val seenPages = remember(cid) { mutableSetOf<Int>() }
     val toast = rememberToaster()
     val view = LocalView.current
@@ -132,44 +131,36 @@ fun ReaderScreen(
     }
     val mode = pageState.mode
 
-    // 亮度：-1 表示跟随系统
+    // 统一管理阅读器窗口副作用（亮度、方向锁定、系统栏、音量键监听）：
+    // 切话重叠期仅活动章节持有所有权，真正退出时由宿主统一恢复。
     val activity = context as? android.app.Activity
-    DisposableEffect(brightness) {
-        val window = activity?.window
-        if (window != null) {
-            val params = window.attributes
-            params.screenBrightness =
-                if (brightness < 0f) android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE else brightness
-            window.attributes = params
-        }
-        onDispose { }
+    val hostEffects = LocalReaderWindowEffects.current
+    val activeEffects = hostEffects ?: remember(activity, view) {
+        ReaderWindowEffectsController(AndroidReaderSystemEffects(activity, view))
     }
-    DisposableEffect(Unit) {
-        onDispose {
-            val window = activity?.window ?: return@onDispose
-            val params = window.attributes
-            params.screenBrightness = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-            window.attributes = params
-        }
-    }
-
-    // 方向锁定：进入阅读器时锁在当前方向，退出恢复
-    DisposableEffect(lockOrientation, configuration.orientation) {
-        if (lockOrientation) {
-            activity?.requestedOrientation =
-                if (configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) {
-                    android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                } else {
-                    android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                }
+    val effectOwner = remember { Any() }
+    val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    DisposableEffect(activeEffects, effectOwner, isActive, brightness, lockOrientation, isLandscape, uiVisible) {
+        if (isActive) {
+            activeEffects.activate(
+                owner = effectOwner,
+                state = ReaderWindowState(
+                    brightness = brightness,
+                    lockOrientation = lockOrientation,
+                    isLandscape = isLandscape,
+                    systemBarsVisible = uiVisible,
+                ),
+            )
         } else {
-            activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            activeEffects.detachOwner(effectOwner)
         }
-        onDispose { }
-    }
-    DisposableEffect(Unit) {
         onDispose {
-            activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            activeEffects.detachOwner(effectOwner)
+        }
+    }
+    if (hostEffects == null) {
+        DisposableEffect(activeEffects) {
+            onDispose { activeEffects.restore() }
         }
     }
 
@@ -214,23 +205,46 @@ fun ReaderScreen(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, progressController) {
+    val windowInfo = LocalWindowInfo.current
+    var isResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    var resumeGeneration by remember(lifecycleOwner) { mutableIntStateOf(0) }
+    DisposableEffect(lifecycleOwner, progressController, sessionTimer) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                progressController.captureAndFlushOnStop(isActive = currentIsActive)
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    isResumed = true
+                    resumeGeneration++
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    isResumed = false
+                    sessionTimer.setReadable(false)
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    isResumed = false
+                    sessionTimer.setReadable(false)
+                    progressController.captureAndFlushOnStop(isActive = currentIsActive)
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
+        val currentlyResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        isResumed = currentlyResumed
+        if (currentlyResumed) {
+            resumeGeneration++
+        }
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
-    DisposableEffect(cid, progressController) {
+    DisposableEffect(cid, progressController, sessionTimer) {
         onDispose {
             // 退出或切话销毁时确保旧 cid 冻结并立即提交待落盘进度
             progressController.onDisposed()
-            val seconds = (SystemClock.elapsedRealtime() - sessionStart) / 1000
+            val seconds = sessionTimer.finishSeconds()
             val pages = seenPages.size
             if (seconds >= 5 || pages > 1) readingStats.record(seconds, pages, currentAlbumId)
         }
@@ -251,6 +265,19 @@ fun ReaderScreen(
     }
     DisposableEffect(store) {
         onDispose { store?.close() }
+    }
+
+    val isReadable = isActive &&
+        isResumed &&
+        windowInfo.isWindowFocused &&
+        !progressController.leaving &&
+        session.error == null &&
+        data != null &&
+        store != null &&
+        images.isNotEmpty()
+    DisposableEffect(sessionTimer, isReadable, resumeGeneration) {
+        sessionTimer.setReadable(isReadable)
+        onDispose { }
     }
 
     // 章节数据到达或更新（含本地元数据切线上）时同步页码策略；
@@ -306,6 +333,7 @@ fun ReaderScreen(
     }
 
     fun handleBack() {
+        sessionTimer.setReadable(false)
         val firstLeave = !progressController.leaving
         progressController.captureAndFlushOnLeave()
         if (firstLeave) currentOnBack()
@@ -317,7 +345,8 @@ fun ReaderScreen(
 
     fun openChapter(newCid: Long, newTitle: String) {
         if (newCid != cid) {
-            // 切话前先落盘旧 cid，避免退出动画期惯性滚动覆盖进度或新话先于旧话写入
+            // 切话前立刻暂停计时并落盘旧 cid，避免退出动画期重叠计时或惯性滚动覆盖进度
+            sessionTimer.setReadable(false)
             progressController.captureAndFlushOnLeave()
         } else {
             readerPrefs.flush()
@@ -365,13 +394,11 @@ fun ReaderScreen(
         runChapterPrefetch(nextCid, prefetchedChapters) { repo.prefetchChapter(it) }
     }
 
-    // 音量键翻页
-    DisposableEffect(Unit) {
-        ReaderKeyBus.active = true
-        onDispose { ReaderKeyBus.active = false }
-    }
-    LaunchedEffect(mode, cid, data?.id) {
+    // 音量键翻页：仅当前活动章节订阅，避免切话动画期间旧章节消费事件
+    LaunchedEffect(isActive, mode, cid, data?.id) {
+        if (!isActive) return@LaunchedEffect
         ReaderKeyBus.events.collect { keyCode ->
+            if (!currentIsActive) return@collect
             val total = data?.images?.size ?: return@collect
             if (total == 0 || !pageState.positionReady) return@collect
             val step = if (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN) 1 else -1
@@ -380,17 +407,6 @@ fun ReaderScreen(
             if (mode == ReaderMode.VERTICAL) listState.animateScrollToItem(target)
             else pagerState.animateScrollToPage(target)
         }
-    }
-
-    // 全屏
-    DisposableEffect(uiVisible) {
-        val window = (context as? android.app.Activity)?.window
-        if (window != null) {
-            val controller = WindowCompat.getInsetsController(window, view)
-            if (uiVisible) controller.show(WindowInsetsCompat.Type.systemBars())
-            else controller.hide(WindowInsetsCompat.Type.systemBars())
-        }
-        onDispose { }
     }
 
     // 竖向缩放与统一的「zoomed」状态保持一致（横向由页面自己回调）

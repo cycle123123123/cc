@@ -1,5 +1,7 @@
 package com.jmreader.ui.navigation
 
+import android.app.Activity
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.spring
@@ -18,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -32,6 +35,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 
 import com.jmreader.data.JmRepository
 import com.jmreader.data.update.UpdateCheckResult
@@ -50,7 +55,10 @@ import com.jmreader.ui.library.DownloadsScreen
 import com.jmreader.ui.library.LibraryScreen
 import com.jmreader.ui.library.LibraryState
 import com.jmreader.ui.library.StatsScreen
+import com.jmreader.ui.reader.AndroidReaderSystemEffects
+import com.jmreader.ui.reader.LocalReaderWindowEffects
 import com.jmreader.ui.reader.ReaderScreen
+import com.jmreader.ui.reader.ReaderWindowEffectsController
 import com.jmreader.ui.search.AuthorWorksScreen
 import com.jmreader.ui.search.SearchScreen
 
@@ -181,6 +189,21 @@ fun AppRoot(repo: JmRepository) {
     var prevDepth by remember { mutableIntStateOf(0) }
     val currentOverlay = overlays.lastOrNull()
     val currentDepth = overlays.size
+    val activity = LocalContext.current as? Activity
+    val view = LocalView.current
+    val readerEffects = remember(activity, view) {
+        ReaderWindowEffectsController(AndroidReaderSystemEffects(activity, view))
+    }
+    val readerOpen = currentOverlay is Screen.Reader
+    DisposableEffect(readerEffects, readerOpen) {
+        if (!readerOpen) {
+            readerEffects.restore()
+        }
+        onDispose { }
+    }
+    DisposableEffect(readerEffects) {
+        onDispose { readerEffects.restore() }
+    }
 
     AnimatedContent(
         targetState = currentOverlay,
@@ -233,27 +256,29 @@ fun AppRoot(repo: JmRepository) {
                         val isCurrent = current === currentOverlay
                         // 換話時整塊重建：章節、頁碼、圖片緩存、書籤全部按新 cid 重新初始化，
                         // 避免沿用上一話的滾動位置（曾出現「第 3 話第 40 頁 → 第 4 話第 40 頁」）。
-                        ReaderScreen(
-                            repo = repo,
-                            albumId = current.aid,
-                            cid = current.cid,
-                            title = current.title,
-                            restoreProgress = current.restoreProgress,
-                            isActive = isCurrent,
-                            onBack = {
-                                if (overlays.lastOrNull() === current) pop()
-                            },
-                            onOpenChapter = { newCid, newTitle ->
-                                if (overlays.lastOrNull() === current) {
-                                    overlays[overlays.lastIndex] = Screen.Reader(
-                                        aid = current.aid,
-                                        cid = newCid,
-                                        title = newTitle,
-                                        restoreProgress = false,
-                                    )
-                                }
-                            },
-                        )
+                        CompositionLocalProvider(LocalReaderWindowEffects provides readerEffects) {
+                            ReaderScreen(
+                                repo = repo,
+                                albumId = current.aid,
+                                cid = current.cid,
+                                title = current.title,
+                                restoreProgress = current.restoreProgress,
+                                isActive = isCurrent,
+                                onBack = {
+                                    if (overlays.lastOrNull() === current) pop()
+                                },
+                                onOpenChapter = { newCid, newTitle ->
+                                    if (overlays.lastOrNull() === current) {
+                                        overlays[overlays.lastIndex] = Screen.Reader(
+                                            aid = current.aid,
+                                            cid = newCid,
+                                            title = newTitle,
+                                            restoreProgress = false,
+                                        )
+                                    }
+                                },
+                            )
+                        }
                     }
 
                     Screen.Downloads -> DownloadsScreen(

@@ -3,8 +3,7 @@ package com.jmreader.data.local
 import android.content.Context
 import android.content.SharedPreferences
 
-import com.jmreader.core.runCatchingCancellable
-
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -93,7 +92,10 @@ private class SharedPrefsReaderStorage(
  *   并在后台串行队列中以单次 `edit/apply` 落盘；
  * - [saveBookmark] 与 [restoreProgress] 进入同一串行队列，保证不会与在途进度写入乱序或复活旧数据；
  * - [flush]（退出、切话、正常 `ON_STOP`）立即提交待写进度（不做主线程同步重 I/O）；
- *   若进程在后台写入完成前被强杀或断电，尚未执行的异步写入仍可能丢失。
+ *   `SharedPreferences.Editor.apply()` 仅表示已接受入内存并排队异步写盘，**不**代表磁盘持久化已完成；
+ *   若进程在后台写入完成前被强杀或断电，尚未执行的异步写入仍可能丢失；
+ * - 若底层写入抛出普通异常（如 `IOException`），失败批次会保留在后台队列中等待下次 `flush`
+ *   或后续写入重试，不会立即自旋或让未处理异常逃出后台协程。
  */
 class ReaderPrefs internal constructor(
     private val storage: ReaderPrefsStorage,
@@ -496,21 +498,24 @@ class ReaderPrefs internal constructor(
 
                 when (batch) {
                     is WriteBatch.Restore -> {
+                        var settled = false
                         try {
-                            runCatchingCancellable {
-                                storage.restoreProgressAndBookmarks(batch.op.progress, batch.op.bookmarks)
-                            }
-                        } catch (t: Throwable) {
+                            storage.restoreProgressAndBookmarks(batch.op.progress, batch.op.bookmarks)
+                        } catch (e: CancellationException) {
                             failedBatch = batch
-                            synchronized(lock) {
-                                if (pendingRestore == null && batch.op.revision >= barrierRevision) {
-                                    pendingRestore = batch.op
-                                }
-                            }
-                            throw t
+                            requeueRestoreAndClearInFlight(batch.op)
+                            settled = true
+                            throw e
+                        } catch (_: Throwable) {
+                            failedBatch = batch
+                            requeueRestoreAndClearInFlight(batch.op)
+                            settled = true
+                            break
                         } finally {
-                            synchronized(lock) {
-                                if (inFlightRestore === batch.op) inFlightRestore = null
+                            if (!settled) {
+                                synchronized(lock) {
+                                    if (inFlightRestore === batch.op) inFlightRestore = null
+                                }
                             }
                         }
                     }
@@ -525,35 +530,27 @@ class ReaderPrefs internal constructor(
                                 .filterValues { it.revision >= barrierRevision }
                                 .mapValues { it.value.page }
                         }
+                        var settled = false
                         try {
                             if (validProg.isNotEmpty() || validBms.isNotEmpty()) {
-                                runCatchingCancellable {
-                                    storage.applyChanges(validProg, validBms)
-                                }
+                                storage.applyChanges(validProg, validBms)
                             }
-                        } catch (t: Throwable) {
+                        } catch (e: CancellationException) {
                             failedBatch = batch
-                            synchronized(lock) {
-                                batch.progress.forEach { (cid, entry) ->
-                                    if (entry.revision >= barrierRevision &&
-                                        (pendingProgress[cid]?.revision ?: -1L) < entry.revision
-                                    ) {
-                                        pendingProgress[cid] = entry
-                                    }
-                                }
-                                batch.bookmarks.forEach { (cid, entry) ->
-                                    if (entry.revision >= barrierRevision &&
-                                        (pendingBookmarks[cid]?.revision ?: -1L) < entry.revision
-                                    ) {
-                                        pendingBookmarks[cid] = entry
-                                    }
-                                }
-                            }
-                            throw t
+                            requeueChangesAndClearInFlight(batch)
+                            settled = true
+                            throw e
+                        } catch (_: Throwable) {
+                            failedBatch = batch
+                            requeueChangesAndClearInFlight(batch)
+                            settled = true
+                            break
                         } finally {
-                            synchronized(lock) {
-                                if (inFlightProgress === batch.progress) inFlightProgress = emptyMap()
-                                if (inFlightBookmarks === batch.bookmarks) inFlightBookmarks = emptyMap()
+                            if (!settled) {
+                                synchronized(lock) {
+                                    if (inFlightProgress === batch.progress) inFlightProgress = emptyMap()
+                                    if (inFlightBookmarks === batch.bookmarks) inFlightBookmarks = emptyMap()
+                                }
                             }
                         }
                     }
@@ -568,9 +565,10 @@ class ReaderPrefs internal constructor(
                         if (writerScope.isActive) {
                             val failedRestore = (failedBatch as? WriteBatch.Restore)?.op
                             val failedChanges = failedBatch as? WriteBatch.Changes
-                            val hasNewerDue = (pendingRestore != null &&
+                            val hasNewerRestore = pendingRestore != null &&
                                 pendingRestore !== failedRestore &&
-                                pendingRestore!!.revision <= flushUpToRevision) ||
+                                pendingRestore!!.revision <= flushUpToRevision
+                            val hasNewerDue = hasNewerRestore ||
                                 pendingProgress.any { (cid, entry) ->
                                     entry.revision <= flushUpToRevision &&
                                         entry !== failedChanges?.progress?.get(cid)
@@ -579,7 +577,10 @@ class ReaderPrefs internal constructor(
                                     entry.revision <= flushUpToRevision &&
                                         entry !== failedChanges?.bookmarks?.get(cid)
                                 }
-                            if (hasNewerDue) {
+                            // Changes already included all due entries. A failed restore, however,
+                            // blocks later changes, so their presence alone must not retry it in a loop.
+                            val shouldRestartNow = if (failedRestore != null) hasNewerRestore else hasNewerDue
+                            if (shouldRestartNow) {
                                 startWriterIfIdleLocked()
                             } else if (hasUnduePendingLocked() && debounceJob == null) {
                                 armDebounceLocked()
@@ -588,6 +589,36 @@ class ReaderPrefs internal constructor(
                     }
                 }
             }
+        }
+    }
+
+    private fun requeueRestoreAndClearInFlight(op: RestoreOp) {
+        synchronized(lock) {
+            if (pendingRestore == null && op.revision >= barrierRevision) {
+                pendingRestore = op
+            }
+            if (inFlightRestore === op) inFlightRestore = null
+        }
+    }
+
+    private fun requeueChangesAndClearInFlight(batch: WriteBatch.Changes) {
+        synchronized(lock) {
+            batch.progress.forEach { (cid, entry) ->
+                if (entry.revision >= barrierRevision &&
+                    (pendingProgress[cid]?.revision ?: -1L) < entry.revision
+                ) {
+                    pendingProgress[cid] = entry
+                }
+            }
+            batch.bookmarks.forEach { (cid, entry) ->
+                if (entry.revision >= barrierRevision &&
+                    (pendingBookmarks[cid]?.revision ?: -1L) < entry.revision
+                ) {
+                    pendingBookmarks[cid] = entry
+                }
+            }
+            if (inFlightProgress === batch.progress) inFlightProgress = emptyMap()
+            if (inFlightBookmarks === batch.bookmarks) inFlightBookmarks = emptyMap()
         }
     }
 

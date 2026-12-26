@@ -121,7 +121,25 @@ fun DownloadsScreen(onBack: () -> Unit, onRead: (DownloadTask) -> Unit = {}) {
                                     }
                                 }
                             },
-                            onRead = { onRead(task) },
+                            onRead = {
+                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                    ensureActive()
+                                    downloads.verifyCompleted(task.cid)
+                                        .onSuccess { verified ->
+                                            when {
+                                                verified == null -> Unit
+                                                verified.isDone -> onRead(verified)
+                                                else -> toast(
+                                                    verified.error ?: DownloadRepository.INCOMPLETE_ERROR,
+                                                    long = true,
+                                                )
+                                            }
+                                        }
+                                        .onFailure {
+                                            toast(it.message ?: DownloadRepository.META_WRITE_ERROR, long = true)
+                                        }
+                                }
+                            },
                         )
                     }
                 }

@@ -9,6 +9,7 @@ import com.jmreader.data.local.AlbumMetaCache
 import com.jmreader.data.local.AppPrefs
 import com.jmreader.data.local.BackupData
 import com.jmreader.data.local.BackupManager
+import com.jmreader.data.local.BackupRestoreOutcome
 import com.jmreader.data.local.ContentFilter
 import com.jmreader.data.local.ReaderPrefs
 import com.jmreader.data.local.ReadingHistory
@@ -48,22 +49,26 @@ class AppContainer(context: Context) {
     /** 全局卡片角标缓存（object，本身即单例）。 */
     val albumMetaCache: AlbumMetaCache = AlbumMetaCache
 
+    init {
+        contentFilter.bindAccount(repository.auth.member)
+    }
+
     /**
      * 備份/恢復的門面：UI 只負責選檔案路徑和讀寫文件，
      * 不再逐個觸碰 ReadingHistory / ContentFilter / ReadingStats 等 store。
      */
-    fun exportBackupJson(): String = BackupManager.encode(
-        BackupManager.collect(
-            history = readingHistory,
-            filter = contentFilter,
-            stats = readingStats,
-            search = searchHistory,
-            reader = readerPrefs,
-        ),
+    fun collectBackupData(): BackupData = BackupManager.collect(
+        history = readingHistory,
+        filter = contentFilter,
+        stats = readingStats,
+        search = searchHistory,
+        reader = readerPrefs,
     )
 
-    /** @return 恢復的條目數（歷史 + 進度 + 書籤） */
-    fun restoreBackup(data: BackupData): Int = BackupManager.apply(
+    fun exportBackupJson(): String = BackupManager.encode(collectBackupData())
+
+    /** 先完整校驗再套用備份，並明確回傳「已套用且寫入已排隊」或「失敗」。 */
+    fun restoreBackup(data: BackupData): BackupRestoreOutcome = BackupManager.applyWithStatus(
         data = data,
         history = readingHistory,
         filter = contentFilter,
