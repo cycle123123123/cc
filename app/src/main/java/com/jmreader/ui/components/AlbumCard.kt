@@ -44,6 +44,14 @@ import com.jmreader.ui.theme.IosFillGray
 import com.jmreader.ui.theme.IosLabelPrimary
 
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import android.graphics.drawable.BitmapDrawable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import com.jmreader.ui.common.LocalAppContainer
+import com.jmreader.ui.theme.IosBlue
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AlbumCard(
@@ -58,6 +66,21 @@ fun AlbumCard(
 ) {
     if (onVisible != null) {
         LaunchedEffect(album.id) { onVisible() }
+    }
+    val context = LocalContext.current
+    val covers = LocalAppContainer.current.favoriteCovers
+    val index by covers.index.collectAsState()
+    val coverUrl = repo.coverUrl(album.id, tall = true)
+    val compare = index.entries.isNotEmpty() && album.id !in index.entries
+    val coverRequest = remember(context, coverUrl, compare) {
+        ImageRequest.Builder(context).data(coverUrl).allowHardware(!compare).build()
+    }
+    var bitmap by remember(coverRequest) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var suspected by remember(album.id, index.uid, compare) { mutableStateOf<String?>(null) }
+    LaunchedEffect(bitmap, index, album) {
+        suspected = if (compare) {
+            covers.match(index, album.id, bitmap, album.name, listOf(album.author))
+        } else null
     }
     val coverShape = RoundedCornerShape(10.dp)
     val source = remember(album.id) { CoverSource() }
@@ -97,7 +120,10 @@ fun AlbumCard(
                 .border(0.5.dp, Color(0x16000000), coverShape),
         ) {
             AsyncImage(
-                model = repo.coverUrl(album.id, tall = true),
+                model = coverRequest,
+                onSuccess = { result ->
+                    if (compare) bitmap = (result.result.drawable as? BitmapDrawable)?.bitmap
+                },
                 contentDescription = album.name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -146,6 +172,9 @@ fun AlbumCard(
             }
         }
 
+        if (suspected != null) {
+            Text("疑似已收藏", color = IosBlue, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+        }
         Text(
             text = album.name,
             fontSize = 13.sp,

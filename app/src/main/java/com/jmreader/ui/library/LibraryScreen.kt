@@ -54,7 +54,10 @@ import com.jmreader.ui.theme.IosHairline
 import com.jmreader.ui.theme.IosLabelPrimary
 import com.jmreader.ui.theme.IosLabelSecondary
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.jmreader.core.runCatchingCancellable
 
 import coil.imageLoader
 @Composable
@@ -85,9 +88,13 @@ fun LibraryScreen(
     var clearing by remember { mutableStateOf(false) }
     var showLoginDialog by remember { mutableStateOf(false) }
 
+    suspend fun mediaCacheBytes(): Long = withContext(Dispatchers.IO) {
+        repo.cacheSizeBytes() + (context.imageLoader.diskCache?.size ?: 0L)
+    }
+
     fun openCacheDialog() {
         showCacheDialog = true
-        scope.launch { cacheBytes = repo.cacheSizeBytes() }
+        scope.launch { cacheBytes = mediaCacheBytes() }
     }
 
     // 登入成功後自動收起彈窗
@@ -152,7 +159,7 @@ fun LibraryScreen(
             onDismissRequest = { if (!clearing) showCacheDialog = false },
             title = { Text("清除快取") },
             text = {
-                Text("目前佔用 ${formatCacheSize(cacheBytes)}。包含封面、閱讀頁和介面快取，清除後再打開會重新下載。")
+                Text("目前佔用 ${formatCacheSize(cacheBytes)}。包含封面、閱讀頁和 HTTP 快取，之後使用時會重新建立。")
             },
             confirmButton = {
                 TextButton(
@@ -160,15 +167,21 @@ fun LibraryScreen(
                     onClick = {
                         clearing = true
                         scope.launch {
-                            repo.clearCaches()
-                            runCatching {
-                                context.imageLoader.memoryCache?.clear()
-                                context.imageLoader.diskCache?.clear()
+                            try {
+                                runCatchingCancellable {
+                                    repo.clearCaches()
+                                    context.imageLoader.memoryCache?.clear()
+                                    withContext(Dispatchers.IO) { context.imageLoader.diskCache?.clear() }
+                                    cacheBytes = mediaCacheBytes()
+                                }.onSuccess {
+                                    showCacheDialog = false
+                                    toast("已清除快取")
+                                }.onFailure {
+                                    toast("部分快取未能清除，請重試")
+                                }
+                            } finally {
+                                clearing = false
                             }
-                            cacheBytes = repo.cacheSizeBytes()
-                            clearing = false
-                            showCacheDialog = false
-                            toast("已清除快取")
                         }
                     },
                 ) { Text(if (clearing) "清除中…" else "清除") }

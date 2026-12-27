@@ -61,6 +61,7 @@ fun BlocksScreen(repo: JmRepository, onBack: () -> Unit) {
     val container = LocalAppContainer.current
     val filter = container.contentFilter
     val rules by filter.rules.collectAsState()
+    val coverIndex by container.favoriteCovers.index.collectAsState()
     val member by repo.auth.member.collectAsState()
     val accountSession = repo.auth.accountSession
     val toast = rememberToaster()
@@ -215,6 +216,14 @@ fun BlocksScreen(repo: JmRepository, onBack: () -> Unit) {
                                 modifier = Modifier.padding(start = 12.dp),
                             )
                         }
+                    }
+                    if (member != null && member?.uid == coverIndex.uid) {
+                        val status = if (coverIndex.syncing) " · 更新中" else ""
+                        Text(
+                            "封面索引 ${coverIndex.signatures.size} / ${coverIndex.entries.size}$status",
+                            fontSize = 12.sp,
+                            color = IosLabelSecondary,
+                        )
                     }
                     syncError?.let { msg ->
                         Text(

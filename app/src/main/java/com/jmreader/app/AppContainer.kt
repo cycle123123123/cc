@@ -10,6 +10,7 @@ import com.jmreader.data.local.BackupData
 import com.jmreader.data.local.BackupManager
 import com.jmreader.data.local.BackupRestoreOutcome
 import com.jmreader.data.local.ContentFilter
+import com.jmreader.data.local.FavoriteCovers
 import com.jmreader.data.local.ReaderPrefs
 import com.jmreader.data.local.ReadingHistory
 import com.jmreader.data.local.ReadingStats
@@ -27,6 +28,10 @@ class AppContainer(context: Context) {
     val repository: JmRepository = JmRepository.of(context)
 
     val contentFilter: ContentFilter = ContentFilter.of(context)
+
+    internal val favoriteCovers by lazy {
+        FavoriteCovers(context.applicationContext, repository)
+    }
 
     val downloads: DownloadRepository = DownloadRepository.of(context)
 

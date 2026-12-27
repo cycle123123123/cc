@@ -26,6 +26,9 @@ internal class AccountApi(
         return fetcher.fetch("favorite", params, FavoritePage.serializer())
     }
 
+    internal suspend fun favoritesByUpdate(page: Int): FavoritePage =
+        fetcher.fetch("favorite", mapOf("page" to page.toString(), "o" to "mp"), FavoritePage.serializer())
+
     suspend fun history(page: Int): HistoryPage =
         fetcher.fetch("watch_list", mapOf("page" to page.toString()), HistoryPage.serializer())
 

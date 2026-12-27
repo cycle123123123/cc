@@ -119,7 +119,8 @@ Base = `https://{host}/`，全部为 GET，自动追加 `lang=TW`（或其他语
 | 人气/推荐 | `promote_list` / `promote` | `page` |
 | 搜索 | `search` | `search_query`, `page`, `order`, `category`, `o` |
 | 分类 | `categories`、`categories/filter` | |
-| 每周排行 | `week`、`week/filter` | |
+| 每周必看 | `week`、`week/filter` | 按期数浏览 |
+| 单本点击排行 | `categories/filter` | `c=single`，时段由 `o` 指定 |
 | 漫画详情 | `album` | `id` |
 | 章节信息 | `chapter` | `id` |
 | 阅读（图片列表） | `comic_read` | `id`（章节 id） |
@@ -371,7 +372,7 @@ GET /search?search_query=test&o=tf&page=1     # 最多愛心
 
 `order=mv` / `order=tf` 无效（和默认顺序一样）；`o=mp` 会返回 500。
 
-### 5.9 周榜
+### 5.9 每周必看
 
 筛选选项：
 
@@ -399,7 +400,7 @@ GET /week/filter?type=manga&id=265&page=1
 - 期数参数是 **`id`**（`/week` 返回的 `categories[].id`）。传 `category` 会被忽略，导致「每期内容都一样」。
 - `type`：`manga`（日漫）/ `another`（其他）。`hanman` 返回的内容和 `manga` 完全相同且 `title` 为空，客户端可以隐藏。
 - `type` / `id` 可省略，省略时接口返回最新一期。
-- 只有`週`榜，没有日榜/月榜：`/month`、`/rank` 等路径返回 `{"code":200,"data":[],"errorMsg":"Not legal.month"}`。
+- 这里按期数查询每周必看。单本日榜、周榜和月榜使用下文的 `categories/filter`。
 
 ### 5.10 评论
 
@@ -481,6 +482,9 @@ GET /categories
 ```
 GET /categories/filter?c={slug}&o={order}&page=1
 ```
+
+单本点击排行固定使用 `c=single`。总榜、月榜、周榜、日榜分别传
+`o=mv`、`o=mv_m`、`o=mv_w`、`o=mv_t`。直接传网页的 `t` 参数会被忽略。
 
 - `c` 必须是**顶级分类的 slug**：`doujin` / `single` / `short` / `another` / `hanman` / `meiman` …
   传数字 id、子分类 slug 都会被忽略（返回随机默认列表）。

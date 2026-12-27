@@ -107,6 +107,11 @@ internal fun LibraryContent(
     val watchSnapshot = key(member.uid) {
         container.favoriteWatch.snapshot(member.uid).collectAsState().value
     }
+    LaunchedEffect(member.uid, accountSession, favoritesPaged, favoritesPaged.items) {
+        val items = favoritesPaged.items
+        if (items.isNotEmpty()) container.favoriteCovers.observeFavorites(member.uid, accountSession, items)
+    }
+
     val readingHistory = container.readingHistory
     val localHistory by readingHistory.history.collectAsState()
     var showClearHistory by state.showClearHistory

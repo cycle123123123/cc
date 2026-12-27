@@ -170,6 +170,8 @@ class JmRepository(context: Context) {
 
     suspend fun favorites(page: Int, folderId: String): FavoritePage = account.favorites(page, folderId)
 
+    internal suspend fun favoritesByUpdate(page: Int): FavoritePage = account.favoritesByUpdate(page)
+
     suspend fun history(page: Int): HistoryPage = account.history(page)
 
     /** 收藏 / 取消收藏（toggle），返回 type = add / remove。 */

@@ -67,6 +67,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 
+import com.jmreader.core.JmConfig
 import com.jmreader.core.runCatchingCancellable
 import com.jmreader.data.JmRepository
 import com.jmreader.data.page.PageStore
@@ -325,7 +326,7 @@ fun ReaderScreen(
         scope.launch {
             val best = repo.benchmarkImageHosts(sample)
             if (best != null) {
-                shard = 5
+                shard = JmConfig.IMAGE_SHARD_BEST
                 toast("已選 圖源 ${best.first}（${best.second}ms）", false)
             } else {
                 toast("測速失敗，請稍後再試", false)
@@ -567,8 +568,8 @@ fun ReaderScreen(
         }
 
         val sourceLabel = when (shard) {
-            0 -> "自動"
-            5 -> "最優"
+            JmConfig.IMAGE_SHARD_AUTO -> "自動"
+            JmConfig.IMAGE_SHARD_BEST -> "最優"
             else -> "圖源 $shard"
         }
 
@@ -638,7 +639,7 @@ fun ReaderScreen(
             ReaderSourceSheet(
                 shard = shard,
                 onPick = { value ->
-                    if (value >= 0) repo.imageShard = value
+                    repo.imageShard = value
                     shard = value
                     bottomSourceMenu = false
                 },

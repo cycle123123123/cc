@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Reply
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -230,6 +231,11 @@ internal fun LazyListScope.commentItems(
 /** 「评论」页的完整内容：输入框 + 空态 / 评论列表。 */
 internal fun LazyListScope.commentSection(
     comments: List<CommentItem>,
+    loading: Boolean,
+    loaded: Boolean,
+    error: String?,
+    hasMore: Boolean,
+    onNextPage: () -> Unit,
     commentText: String,
     onCommentTextChange: (String) -> Unit,
     replyTo: CommentItem?,
@@ -253,22 +259,29 @@ internal fun LazyListScope.commentSection(
             onSubmit = onSubmit,
         )
     }
-    if (comments.isEmpty()) {
-        item {
-            Text(
-                text = "還沒有評論",
-                color = IosLabelSecondary,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(vertical = 16.dp),
-            )
+    commentItems(
+        comments = comments,
+        canDelete = canDelete,
+        onLike = onLike,
+        onReply = onReply,
+        onDelete = onDelete,
+    )
+    item(key = "commentPageStatus") {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            when {
+                loading -> CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    color = IosBlue,
+                    strokeWidth = 2.dp,
+                )
+                error != null -> TextButton(onClick = onNextPage) { Text("評論載入失敗，點擊重試") }
+                loaded && hasMore -> TextButton(onClick = onNextPage) { Text("載入更多評論") }
+                loaded && comments.isEmpty() -> Text("還沒有評論", color = IosLabelSecondary, fontSize = 13.sp)
+            }
         }
-    } else {
-        commentItems(
-            comments = comments,
-            canDelete = canDelete,
-            onLike = onLike,
-            onReply = onReply,
-            onDelete = onDelete,
-        )
     }
 }

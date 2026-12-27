@@ -8,7 +8,7 @@
 object JmConfig {
 
     /** 参与 Token 签名与请求头，官方升级后需要同步。 */
-    const val APP_VERSION = "2.1.14"
+    const val APP_VERSION = "2.1.15"
 
     /** 客户端声明适配的协议版本，用于更新提示。 */
     const val PROTOCOL_VERSION = APP_VERSION
@@ -25,12 +25,20 @@ object JmConfig {
 
     const val IMG_HOST_FALLBACK = "https://cdn-msp3.jmapiproxy1.cc"
 
-    /** 图源切换：实测这些 CDN host 都能取到同一张图。 */
+    /** 图源切换：实测这些域名都能取到漫画图片。 */
+    const val IMAGE_SHARD_AUTO = 0
+    const val IMAGE_SHARD_BEST = -1
+
     val IMAGE_SHARDS = listOf(
         "cdn-msp.jmapiproxy1.cc",
         "cdn-msp2.jmapiproxy1.cc",
         "cdn-msp3.jmapiproxy1.cc",
         "cdn-msp.jmapiproxy3.cc",
+        "jmcomic-zzz.one",
+        "jmcomic-zzz.org",
+        "comic18j-momo.com",
+        "comic18j-bubu.com",
+        "comic18j-lulu.com",
     )
 
     val BUILTIN_HOSTS = listOf(

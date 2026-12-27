@@ -71,7 +71,7 @@ fun DiscoverScreen(
             }
             Spacer(Modifier.height(8.dp))
             IosSegmentedControl(
-                items = listOf("分類", "標籤", "週榜", "推薦"),
+                items = listOf("分類", "標籤", "每週必看", "推薦", "排行"),
                 selectedIndex = tab,
                 onSelect = { tab = it },
             )
@@ -81,6 +81,7 @@ fun DiscoverScreen(
             0 -> CategoryTab(repo, state.category, onOpen)
             1 -> TagTab(repo, state.tag, onSearchTag)
             2 -> WeekTab(repo, state.week, onOpen)
+            4 -> RankingTab(repo, state.ranking, onOpen)
             else -> RecommendTab(repo, state.recommend, onOpen)
         }
     }

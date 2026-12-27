@@ -8,6 +8,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.dp
+import com.jmreader.ui.components.IosSegmentedControl
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -34,6 +36,7 @@ fun AuthorWorksScreen(
     onOpen: (Long) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val favorites = state.authorFavorites
 
     val paged = rememberAlbumQueryPager(state)
     val albums = paged.items
@@ -63,6 +66,16 @@ fun AuthorWorksScreen(
         topBar = { IosNavigationBar(title = authorName, onBack = onBack) },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+            IosSegmentedControl(
+                items = listOf("作品", "已收藏"),
+                selectedIndex = if (favorites.selected) 1 else 0,
+                onSelect = { favorites.selected = it == 1 },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+            if (favorites.selected) {
+                AuthorFavoriteWorks(repo, authorName, favorites, onOpen)
+                return@Column
+            }
             if (albums.isNotEmpty() || state.category.isNotBlank()) {
                 CategoryChips(
                     categories = state.categories,

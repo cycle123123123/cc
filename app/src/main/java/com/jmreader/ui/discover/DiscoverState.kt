@@ -29,6 +29,7 @@ class DiscoverState {
     val tag = TagState()
     val week = WeekState()
     val recommend = RecommendState()
+    internal val ranking = RankingState()
 }
 
 /** 发起分类请求时固定的筛选条件，确保后续 loadMore 使用同一组参数。 */

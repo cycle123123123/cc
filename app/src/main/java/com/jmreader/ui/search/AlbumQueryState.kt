@@ -64,6 +64,7 @@ class AlbumQueryState {
     var started by mutableStateOf(false)
 
     val gridState = LazyGridState()
+    internal val authorFavorites by lazy { AuthorFavoritesState() }
 
     /**
      * 分页数据。状态类拿不到 repo，由屏幕在首次进入时懒创建并挂回这里

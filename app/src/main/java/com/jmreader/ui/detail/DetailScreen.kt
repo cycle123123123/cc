@@ -59,6 +59,7 @@ fun DetailScreen(
     onOpenAlbum: ((Long) -> Unit)? = null,
 ) {
     val container = LocalAppContainer.current
+    val coverIndex by container.favoriteCovers.index.collectAsState()
     val toast = rememberToaster()
     val scope = rememberCoroutineScope()
     // 状态挂在 albumId 上：换作品整块重建
@@ -77,8 +78,13 @@ fun DetailScreen(
 
     val detail = state.detail
     val chapters = state.chapters
+    val previewChapter = chapters.firstOrNull()?.id
+    val preview = remember(state, previewChapter) {
+        previewChapter?.let { DetailPreviewState<android.graphics.Bitmap>(it) }
+    }
     val displayChapters = if (chaptersReversed) chapters.asReversed() else chapters
-    val forum = state.forum
+    val comments = state.comments
+    val forumTotal = if (comments.loaded) comments.total else detail?.commentTotal ?: 0
 
     val loggedIn = member != null
 
@@ -98,7 +104,7 @@ fun DetailScreen(
     val tabs = buildList {
         add("詳情")
         if (hasCatalog) add("目錄（${chapters.size}）")
-        add("評論（${forum?.total ?: detail?.commentTotal ?: 0}）")
+        add("評論（$forumTotal）")
     }
     val catalogIndex = if (hasCatalog) 1 else -1
     val commentIndex = tabs.lastIndex
@@ -145,8 +151,8 @@ fun DetailScreen(
                             album = album,
                             isFavorite = state.isFavorite,
                             isSingleChapter = chapters.size <= 1,
-                            firstChapter = chapters.firstOrNull(),
-                            forumTotal = forum?.total ?: album.commentTotal,
+                            preview = preview,
+                            forumTotal = forumTotal,
                             resumeChapter = resume,
                             resumeChapterNumber = if (resumeIndex >= 0) resumeIndex + 1 else null,
                             onReadFirst = {
@@ -184,6 +190,22 @@ fun DetailScreen(
                             },
                             onContinue = resume?.let { rec -> { onRead(rec.cid, rec.title) } },
                         )
+                    }
+
+                    if (!state.isFavorite && member?.uid == coverIndex.uid) {
+                        item(key = "suspectedFavorite") {
+                            SuspectedFavorite(
+                                repo = repo,
+                                album = album,
+                                index = coverIndex,
+                                onOpenAlbum = onOpenAlbum,
+                                onHide = {
+                                    container.contentFilter.addAlbum(album.id.toString())
+                                    toast("已隱藏此版本，可在屏蔽管理恢復")
+                                    onBack()
+                                },
+                            )
+                        }
                     }
 
                     item(key = "tabs") {
@@ -290,7 +312,12 @@ fun DetailScreen(
 
                     if (currentTab == commentIndex) {
                         commentSection(
-                            comments = forum?.list.orEmpty(),
+                            comments = comments.items,
+                            loading = comments.loading,
+                            loaded = comments.loaded,
+                            error = comments.error,
+                            hasMore = comments.hasMore,
+                            onNextPage = { scope.launch { state.loadMoreComments() } },
                             commentText = state.commentText,
                             onCommentTextChange = { state.commentText = it },
                             replyTo = state.replyTo,

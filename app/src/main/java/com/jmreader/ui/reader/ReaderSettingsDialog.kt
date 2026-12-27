@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -265,16 +266,27 @@ internal fun ReaderSourceSheet(
                     .fillMaxWidth()
                     .clip(cardShape)
                     .background(SheetCard)
-                    .border(0.5.dp, SheetCardBorder, cardShape),
+                    .border(0.5.dp, SheetCardBorder, cardShape)
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
             ) {
-                SourceOptionRow(label = "自動選擇", selected = shard == 0, onClick = { onPick(0) })
+                SourceOptionRow(
+                    label = "自動選擇",
+                    selected = shard == JmConfig.IMAGE_SHARD_AUTO,
+                    onClick = { onPick(JmConfig.IMAGE_SHARD_AUTO) },
+                )
                 HorizontalDivider(thickness = 0.5.dp, color = SheetDivider, modifier = Modifier.padding(start = 14.dp))
-                SourceOptionRow(label = "一鍵測速選最優", selected = shard == 5, onClick = onBenchmark)
-                JmConfig.IMAGE_SHARDS.forEachIndexed { index, _ ->
+                SourceOptionRow(
+                    label = "一鍵測速選最優",
+                    selected = shard == JmConfig.IMAGE_SHARD_BEST,
+                    onClick = onBenchmark,
+                )
+                JmConfig.IMAGE_SHARDS.forEachIndexed { index, host ->
                     val value = index + 1
                     HorizontalDivider(thickness = 0.5.dp, color = SheetDivider, modifier = Modifier.padding(start = 14.dp))
                     SourceOptionRow(
                         label = "圖源線路 $value",
+                        subtitle = host,
                         selected = shard == value,
                         onClick = { onPick(value) },
                     )
@@ -291,21 +303,36 @@ internal fun ReaderSourceSheet(
 }
 
 @Composable
-private fun SourceOptionRow(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun SourceOptionRow(
+    label: String,
+    subtitle: String? = null,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 13.dp),
+            .padding(horizontal = 14.dp, vertical = if (subtitle != null) 10.dp else 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = label,
-            fontSize = 15.sp,
-            color = if (selected) SheetBlue else Color.White,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            modifier = Modifier.weight(1f),
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                fontSize = 15.sp,
+                color = if (selected) SheetBlue else Color.White,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            )
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    fontSize = 12.sp,
+                    color = SheetSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         if (selected) {
             Text("✓", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = SheetBlue)
         }

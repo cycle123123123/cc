@@ -20,8 +20,8 @@ android {
         applicationId = "com.jmreader"
         minSdk = 24
         targetSdk = 35
-        versionCode = 44
-        versionName = "0.8.11"
+        versionCode = 45
+        versionName = "0.8.12"
     }
 
     signingConfigs {

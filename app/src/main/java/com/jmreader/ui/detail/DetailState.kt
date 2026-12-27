@@ -16,6 +16,8 @@ import com.jmreader.data.model.CommentItem
 import com.jmreader.data.model.ForumPage
 import com.jmreader.data.model.SimpleResult
 import com.jmreader.data.model.userMessage
+import com.jmreader.ui.common.PageResult
+import com.jmreader.ui.common.PagedList
 
 import kotlinx.coroutines.CancellationException
 /**
@@ -35,8 +37,7 @@ class DetailState(
         private set
     var chapters by mutableStateOf<List<ChapterEntry>>(emptyList())
         private set
-    var forum by mutableStateOf<ForumPage?>(null)
-        private set
+    internal val comments = commentPager { page -> repo.forum(albumId, page) }
     var isFavorite by mutableStateOf(false)
         private set
     var loading by mutableStateOf(true)
@@ -83,10 +84,16 @@ class DetailState(
         return result
     }
 
-    /** 拉取第一页评论；失败静默（与原逻辑一致）。 */
-    suspend fun refreshComments(): Result<ForumPage> =
-        runCatchingCancellable { repo.forum(albumId, 1) }
-            .onSuccess { forum = it }
+    private var commentsNeedRefresh = true
+
+    suspend fun refreshComments() {
+        commentsNeedRefresh = true
+        if (comments.refresh()) commentsNeedRefresh = false
+    }
+
+    suspend fun loadMoreComments() {
+        if (commentsNeedRefresh) refreshComments() else comments.loadMore()
+    }
 
     /** 同作者其它作品：取前 8 个，排除自己；失败或空结果整块不渲染。 */
     suspend fun loadAuthorWorks() {
@@ -121,6 +128,16 @@ class DetailState(
                 isFavorite,
                 expectedUid = sessionAtStart?.uid,
             )
+            if (sessionAtStart != null) {
+                container.favoriteCovers.recordFavorite(
+                    sessionAtStart.uid,
+                    com.jmreader.data.model.AlbumBrief(
+                        id = albumId.toString(), name = detail?.name.orEmpty(),
+                        author = detail?.author?.joinToString(" ").orEmpty(),
+                    ),
+                    isFavorite,
+                )
+            }
         }
         return result.map { isFavorite }
     }
@@ -199,3 +216,10 @@ class DetailState(
         container.contentFilter.addAuthor(name)
     }
 }
+
+internal fun commentPager(fetch: suspend (Int) -> ForumPage): PagedList<CommentItem> =
+    PagedList(keyOf = CommentItem::cid) { page ->
+        val result = fetch(page)
+        val comments = result.list.filter { it.cid.isNotBlank() }.distinctBy(CommentItem::cid)
+        PageResult(comments, result.total)
+    }

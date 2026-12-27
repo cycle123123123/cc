@@ -63,7 +63,6 @@ import com.jmreader.data.JmRepository
 import com.jmreader.data.local.LastRead
 import com.jmreader.data.model.AlbumBrief
 import com.jmreader.data.model.AlbumDetail
-import com.jmreader.data.model.ChapterEntry
 import com.jmreader.ui.common.formatEpochSeconds
 import com.jmreader.ui.common.rememberToaster
 import com.jmreader.ui.components.AlbumCard
@@ -374,7 +373,7 @@ internal fun DetailHeaderCard(
     album: AlbumDetail,
     isFavorite: Boolean,
     isSingleChapter: Boolean,
-    firstChapter: ChapterEntry?,
+    preview: DetailPreviewState<Bitmap>?,
     forumTotal: Int,
     resumeChapter: LastRead?,
     resumeChapterNumber: Int?,
@@ -419,12 +418,8 @@ internal fun DetailHeaderCard(
             modifier = Modifier.padding(top = 14.dp),
         )
 
-        firstChapter?.let {
-            PreviewStrip(
-                repo = repo,
-                albumId = album.id,
-                chapterId = it.id,
-            )
+        preview?.let {
+            PreviewStrip(repo = repo, albumId = album.id, state = it)
         }
     }
 }

@@ -22,10 +22,26 @@ internal class ImageHostManager(
     private val http: OkHttpClient,
 ) {
 
-    /** 图源：0 = 跟随接口返回，1..4 = 指定 CDN host，5 = 测速最优。 */
+    init {
+        if (!prefs.getBoolean(KEY_IMG_SHARD_V2, false)) {
+            val editor = prefs.edit().putBoolean(KEY_IMG_SHARD_V2, true)
+            if (prefs.getInt(KEY_IMG_SHARD, JmConfig.IMAGE_SHARD_AUTO) == 5) {
+                editor.putInt(KEY_IMG_SHARD, JmConfig.IMAGE_SHARD_BEST)
+            }
+            editor.apply()
+        }
+    }
+
+    /** 图源：0 = 跟随接口返回，1..N = 指定 host，-1 = 测速最优。 */
     var imageShard: Int
-        get() = prefs.getInt(KEY_IMG_SHARD, 0)
-        set(value) = prefs.edit().putInt(KEY_IMG_SHARD, value.coerceIn(0, 5)).apply()
+        get() {
+            val saved = prefs.getInt(KEY_IMG_SHARD, JmConfig.IMAGE_SHARD_AUTO)
+            return if (saved == JmConfig.IMAGE_SHARD_BEST) saved else saved.coerceIn(0, JmConfig.IMAGE_SHARDS.size)
+        }
+        set(value) {
+            val normalized = if (value == JmConfig.IMAGE_SHARD_BEST) value else value.coerceIn(0, JmConfig.IMAGE_SHARDS.size)
+            prefs.edit().putInt(KEY_IMG_SHARD, normalized).apply()
+        }
 
     val autoImageHost: String
         get() = prefs.getString(KEY_AUTO_HOST, JmConfig.IMAGE_SHARDS.first())
@@ -36,7 +52,7 @@ internal class ImageHostManager(
      * 不改变界面状态，后续翻页会直接走更快的 CDN。
      */
     suspend fun maybeAutoBenchmark(sampleUrl: String) = withContext(Dispatchers.IO) {
-        if (imageShard != 0) return@withContext
+        if (imageShard != JmConfig.IMAGE_SHARD_AUTO) return@withContext
         val now = System.currentTimeMillis()
         if (now - prefs.getLong(KEY_AUTO_BENCH_AT, 0) < AUTO_BENCH_TTL_MS) return@withContext
         benchmarkImageHosts(sampleUrl)
@@ -73,15 +89,15 @@ internal class ImageHostManager(
             ?: return@withContext null
         prefs.edit()
             .putString(KEY_AUTO_HOST, JmConfig.IMAGE_SHARDS[best.first - 1])
-            .putInt(KEY_IMG_SHARD, 5)
+            .putInt(KEY_IMG_SHARD, JmConfig.IMAGE_SHARD_BEST)
             .apply()
         best
     }
 
     /** 图源切换：只替换 host，路径和参数保持接口返回的原样。 */
     fun rewrite(url: String): String = when (val index = imageShard) {
-        0 -> url
-        5 -> replaceHost(url, autoImageHost)
+        JmConfig.IMAGE_SHARD_AUTO -> url
+        JmConfig.IMAGE_SHARD_BEST -> replaceHost(url, autoImageHost)
         else -> JmConfig.IMAGE_SHARDS.getOrNull(index - 1)?.let { replaceHost(url, it) } ?: url
     }
 
@@ -92,6 +108,7 @@ internal class ImageHostManager(
 
     companion object {
         private const val KEY_IMG_SHARD = "img_shard"
+        private const val KEY_IMG_SHARD_V2 = "img_shard_v2"
         private const val KEY_AUTO_HOST = "auto_host"
         private const val KEY_AUTO_BENCH_AT = "auto_bench_at"
         private const val AUTO_BENCH_TTL_MS = 24L * 60L * 60L * 1000L

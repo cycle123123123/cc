@@ -247,6 +247,12 @@ class ContentFilter internal constructor(
         saveManualLocked(manualState.copy(authors = manualState.authors - value))
     }
 
+    fun addAlbum(value: String) = synchronized(stateLock) {
+        if (value.toLongOrNull()?.let { it > 0 } == true && value !in manualState.albums) {
+            saveManualLocked(manualState.copy(albums = manualState.albums + value))
+        }
+    }
+
     fun removeAlbum(value: String) = synchronized(stateLock) {
         saveManualLocked(manualState.copy(albums = manualState.albums - value))
     }

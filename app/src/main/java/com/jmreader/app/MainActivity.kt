@@ -8,6 +8,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.launch
 
 import com.jmreader.ui.common.LocalAppContainer
 import com.jmreader.ui.navigation.AppRoot
@@ -18,6 +22,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val container = (application as JmApplication).container
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) { container.favoriteCovers.runWhileVisible() }
+        }
         setContent {
             // 隱私防窺：開啟後多任務縮略圖與截屏都會被系統遮掉
             val secure = container.appPrefs.privacySecureState.value

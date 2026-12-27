@@ -90,6 +90,7 @@ fun AlbumGrid(
     showTopBadge: Boolean = showMeta,
     compact: Boolean = false,
     contentPadding: PaddingValues = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = BottomBarMetrics.ContentInset),
+    ranks: Map<String, Int> = emptyMap(),
     header: LazyGridScope.() -> Unit = {},
 ) {
     val container = LocalAppContainer.current
@@ -135,7 +136,7 @@ fun AlbumGrid(
                 onClick = { id.toLongOrNull()?.let(onOpen) },
                 onLongClick = onLongClick?.let { callback -> { callback(album) } },
                 badge = if (showMeta) metaBadge(meta) else null,
-                topBadge = if (showTopBadge) metaTopBadge(meta) else null,
+                topBadge = ranks[id]?.let { "#$it" } ?: if (showTopBadge) metaTopBadge(meta) else null,
                 onVisible = null,
                 compact = compact,
             )
