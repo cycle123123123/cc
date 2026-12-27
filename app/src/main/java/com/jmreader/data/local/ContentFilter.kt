@@ -1,6 +1,9 @@
 package com.jmreader.data.local
 
 import android.content.Context
+import com.jmreader.core.splitFavoriteAuthors
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 import com.jmreader.data.JmRepository
 import com.jmreader.data.model.AlbumBrief
@@ -126,9 +129,13 @@ private data class FavoriteSnapshot(
     val favoritedAlbums: List<String> = emptyList(),
     val favoritedAuthors: List<String> = emptyList(),
     val syncedAt: Long = 0L,
+    val authorsByAlbum: Map<String, List<String>> = emptyMap(),
 )
 
 private fun BlockRules.stripDerived(): BlockRules = copy(
+    keywords = keywords.distinct(),
+    authors = authors.distinct(),
+    albums = albums.distinct(),
     favoritedAlbums = emptyList(),
     favoritedAuthors = emptyList(),
     syncedAt = 0L,
@@ -162,6 +169,9 @@ class ContentFilter internal constructor(
 
     private var manualState: BlockRules = loadManual()
     private var activeUid: String = ""
+    private val syncMutex = Mutex()
+    private var syncingUid: String? = null
+    private val syncEdits = mutableMapOf<String, List<String>?>()
     private var activeSnapshot: FavoriteSnapshot = FavoriteSnapshot()
 
     private val _rules = MutableStateFlow(manualState.withSnapshot(activeSnapshot))
@@ -276,26 +286,43 @@ class ContentFilter internal constructor(
      * 更新当前账号的服务器派生收藏集合（详情页收藏/取消收藏后增量更新）。
      * 未登录或传入的 [expectedUid] 与当前活跃 UID 不一致时直接忽略，避免跨账号污染。
      */
-    fun recordFavorite(id: String, author: String, add: Boolean, expectedUid: String? = null) {
+    fun recordFavorite(id: String, author: String, add: Boolean, expectedUid: String? = null) =
+        recordFavorite(id, splitFavoriteAuthors(author), add, expectedUid)
+
+    fun recordFavorite(id: String, authors: List<String>, add: Boolean, expectedUid: String? = null) {
         synchronized(stateLock) {
             val uid = expectedUid ?: activeUid
             if (uid.isBlank() || uid != activeUid) return
-            val albums = activeSnapshot.favoritedAlbums.toMutableSet()
-            val authors = activeSnapshot.favoritedAuthors.toMutableSet()
-            if (add) {
-                albums.add(id)
-                if (author.isNotBlank()) authors.add(author.trim())
-            } else {
-                albums.remove(id)
-            }
-            val next = activeSnapshot.copy(
-                favoritedAlbums = albums.toList(),
-                favoritedAuthors = authors.toList(),
-            )
+            val edit = authors.map(String::trim).filter(String::isNotEmpty).takeIf { add }
+            val next = activeSnapshot.withEdits(mapOf(id to edit))
             saveSnapshot(uid, next)
+            if (syncingUid == uid) syncEdits[id] = edit
             activeSnapshot = next
             publishLocked()
         }
+    }
+
+    private fun FavoriteSnapshot.withEdits(edits: Map<String, List<String>?>): FavoriteSnapshot {
+        val rows = authorsByAlbum.toMutableMap()
+        val ids = favoritedAlbums.toMutableSet()
+        val legacyAuthors = if (ids.any { it !in rows }) {
+            favoritedAuthors.toSet() - rows.values.flatten().toSet()
+        } else emptySet()
+        for ((id, authors) in edits) {
+            if (authors == null) {
+                ids.remove(id)
+                rows.remove(id)
+            } else {
+                ids.add(id)
+                rows[id] = authors
+            }
+        }
+        val unmappedAuthors = legacyAuthors.takeIf { ids.any { it !in rows } }.orEmpty()
+        return copy(
+            favoritedAlbums = ids.toList(),
+            favoritedAuthors = (unmappedAuthors + rows.values.flatten()).toList(),
+            authorsByAlbum = rows,
+        )
     }
 
     /**
@@ -334,84 +361,96 @@ class ContentFilter internal constructor(
         fetchPage: suspend (page: Int) -> FavoritePage,
         now: () -> Long = System::currentTimeMillis,
         onProgress: (loaded: Int, total: Int) -> Unit = { _, _ -> },
-    ): FavoriteSyncResult = coroutineScope {
-        val jobContext = currentCoroutineContext()
-        val verifyAccount = {
-            jobContext.ensureActive()
-            if (uid.isBlank() || currentAccount() !== session) {
-                throw CancellationException("帳號已切換")
+    ): FavoriteSyncResult = syncMutex.withLock {
+        coroutineScope {
+            val jobContext = currentCoroutineContext()
+            val verifyAccount = {
+                jobContext.ensureActive()
+                if (uid.isBlank() || currentAccount() !== session) {
+                    throw CancellationException("帳號已切換")
+                }
             }
-        }
 
-        val albums = mutableSetOf<String>()
-        val authors = mutableSetOf<String>()
-
-        fun collect(list: List<AlbumBrief>) {
-            list.forEach { album ->
-                albums.add(album.id)
-                if (album.author.isNotBlank()) authors.add(album.author.trim())
+            val albums = linkedMapOf<String, List<String>>()
+            fun collect(list: List<AlbumBrief>) {
+                list.forEach { album ->
+                    albums[album.id] = album.localAuthors.ifEmpty { splitFavoriteAuthors(album.author) }
+                }
             }
-        }
 
-        verifyAccount()
-        val first = fetchPage(1)
-        verifyAccount()
+            synchronized(stateLock) {
+                verifyAccount()
+                syncingUid = uid
+            }
+            try {
+                verifyAccount()
+                val first = fetchPage(1)
+                verifyAccount()
 
-        val total = first.total.toIntOrNull()?.takeIf { it >= 0 } ?: throw JmException.Parse()
-        if (total > 0 && first.list.isEmpty()) {
-            throw JmException.Parse()
-        }
-        val pageSize = first.list.size.coerceAtLeast(1)
-        var pagesLoaded = 1
-        collect(first.list)
-        onProgress(albums.size, total)
+                val total = first.total.toIntOrNull()?.takeIf { it >= 0 } ?: throw JmException.Parse()
+                if (total > 0 && first.list.isEmpty()) {
+                    throw JmException.Parse()
+                }
+                val pageSize = first.list.size.coerceAtLeast(1)
+                var pagesLoaded = 1
+                collect(first.list)
+                onProgress(albums.size, total)
 
-        while (albums.size < total && pagesLoaded < MAX_PAGES) {
-            verifyAccount()
-            val remainingPages = 1 + (total - albums.size - 1) / pageSize
-            val batchSize = minOf(BATCH, remainingPages, MAX_PAGES - pagesLoaded)
-            val batch = (pagesLoaded + 1)..(pagesLoaded + batchSize)
-            val results = batch
-                .map { p ->
-                    async {
-                        verifyAccount()
-                        fetchPage(p)
+                while (albums.size < total && pagesLoaded < MAX_PAGES) {
+                    verifyAccount()
+                    val remainingPages = 1 + (total - albums.size - 1) / pageSize
+                    val batchSize = minOf(BATCH, remainingPages, MAX_PAGES - pagesLoaded)
+                    val batch = (pagesLoaded + 1)..(pagesLoaded + batchSize)
+                    val results = batch
+                        .map { p ->
+                            async {
+                                verifyAccount()
+                                fetchPage(p)
+                            }
+                        }
+                        .awaitAll()
+                    verifyAccount()
+                    for (result in results) {
+                        pagesLoaded++
+                        val previousSize = albums.size
+                        collect(result.list)
+                        if (albums.size == previousSize) throw JmException.Parse()
+                        if (albums.size >= total) break
+                    }
+                    onProgress(albums.size, total)
+                }
+
+                if (albums.size > total || albums.keys.any { it.isBlank() }) throw JmException.Parse()
+                val truncated = albums.size < total
+                val snapshot = FavoriteSnapshot(
+                    favoritedAlbums = albums.keys.toList(),
+                    favoritedAuthors = albums.values.flatten().distinct(),
+                    authorsByAlbum = albums,
+                    syncedAt = now(),
+                )
+                synchronized(stateLock) {
+                    verifyAccount()
+                    val merged = snapshot.withEdits(syncEdits)
+                    saveSnapshot(uid, merged)
+                    if (activeUid == uid) {
+                        activeSnapshot = merged
+                        publishLocked()
                     }
                 }
-                .awaitAll()
-            verifyAccount()
-            for (result in results) {
-                pagesLoaded++
-                val previousSize = albums.size
-                collect(result.list)
-                if (albums.size == previousSize) throw JmException.Parse()
-                if (albums.size >= total) break
-            }
-            onProgress(albums.size, total)
-        }
-
-        if (albums.size > total || albums.any { it.isBlank() }) throw JmException.Parse()
-        val truncated = albums.size < total
-        val snapshot = FavoriteSnapshot(
-            favoritedAlbums = albums.toList(),
-            favoritedAuthors = authors.toList(),
-            syncedAt = now(),
-        )
-        synchronized(stateLock) {
-            verifyAccount()
-            saveSnapshot(uid, snapshot)
-            if (activeUid == uid) {
-                activeSnapshot = snapshot
-                publishLocked()
+                FavoriteSyncResult(
+                    count = albums.size,
+                    total = total,
+                    truncated = truncated,
+                    pagesLoaded = pagesLoaded,
+                    maxPages = MAX_PAGES,
+                )
+            } finally {
+                synchronized(stateLock) {
+                    syncingUid = null
+                    syncEdits.clear()
+                }
             }
         }
-        FavoriteSyncResult(
-            count = albums.size,
-            total = total,
-            truncated = truncated,
-            pagesLoaded = pagesLoaded,
-            maxPages = MAX_PAGES,
-        )
     }
 
     companion object {

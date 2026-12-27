@@ -3,6 +3,10 @@ package com.jmreader.data.page
 import com.jmreader.core.AtomicFile
 import com.jmreader.core.runCatchingCancellable
 
+import com.jmreader.data.model.JmException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
 import java.io.File
 import java.util.concurrent.locks.ReentrantLock
 
@@ -41,6 +45,28 @@ class PageCache(
         target.setLastModified(now())
         bytes
     }.getOrNull()
+
+    internal suspend fun <T> decodeOrFetch(
+        cid: Long,
+        page: Int,
+        fetch: suspend () -> ByteArray,
+        decode: suspend (ByteArray) -> T,
+    ): T {
+        val cached = read(cid, page)
+        if (cached != null) {
+            try {
+                return decode(cached)
+            } catch (_: JmException.Parse) {
+                // Prefetched or older cache entries can contain an invalid image.
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        val bytes = fetch()
+        val result = decode(bytes)
+        currentCoroutineContext().ensureActive()
+        write(cid, page, bytes)
+        return result
+    }
 
     fun write(cid: Long, page: Int, bytes: ByteArray): Boolean = writeInternal(cid, page, bytes)
 

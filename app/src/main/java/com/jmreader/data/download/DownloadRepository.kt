@@ -1,6 +1,8 @@
 package com.jmreader.data.download
 
 import android.content.Context
+import android.graphics.BitmapFactory
+import com.jmreader.data.page.PageLoader
 
 import com.jmreader.core.AtomicFile
 import com.jmreader.data.JmRepository
@@ -8,6 +10,7 @@ import com.jmreader.data.model.ComicRead
 import com.jmreader.data.model.PageImage
 
 import java.io.File
+import java.io.IOException
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -62,6 +65,7 @@ data class BatchEnqueueResult(
 )
 
 private class MetaWriteException(cause: Throwable) : RuntimeException(cause)
+private class InvalidImageException : RuntimeException()
 private class EmptyPageException(page: Int) : RuntimeException("Empty response for page $page")
 private class IncompleteDownloadException(message: String) : RuntimeException(message)
 
@@ -94,6 +98,7 @@ class DownloadRepository internal constructor(
     private val listRootEntries: () -> Array<File> = { root.listFiles() ?: emptyArray() },
     private val afterInitialScan: (suspend () -> Unit)? = null,
     private val deleteDir: (File) -> Boolean = { it.deleteRecursively() },
+    private val isDecodableImage: (ByteArray) -> Boolean = { it.isNotEmpty() },
     private val writeMetaFile: (File, String) -> Unit = { file, content -> AtomicFile.writeText(file, content) },
 ) {
 
@@ -279,14 +284,19 @@ class DownloadRepository internal constructor(
         return count
     }
 
+    private fun countDecodablePages(cid: Long, task: DownloadTask): Int =
+        (1..task.totalPages).count { page ->
+            pageFile(cid, page)?.let { isDecodableImage(it.readBytes()) } == true
+        }
+
     private fun isCompleteOnDisk(cid: Long, task: DownloadTask): Boolean =
-        task.totalPages > 0 && countValidPages(cid, task.totalPages) == task.totalPages
+        task.totalPages > 0 && countDecodablePages(cid, task) == task.totalPages
 
     /**
      * 按需校验单个已完成任务的本地页文件完整性（不做全量冷启动扫描）。
      * - 任务不存在、非 DONE 或已有活跃 worker 时原样返回；
-     * - 1..totalPages 页文件均存在且非空时保持 DONE 且不重写 meta.json；
-     * - totalPages <= 0 或缺页/空文件时保留现有有效文件并降级为 FAILED 以便重试。
+     * - 1..totalPages 页文件均可解码时保持 DONE 且不重写 meta.json；
+     * - totalPages <= 0 或缺页/无法解码时保留现有有效文件并降级为 FAILED 以便重试。
      */
     suspend fun verifyCompleted(cid: Long): Result<DownloadTask?> =
         submitCommand { verifyCompletedLocked(cid) }.await()
@@ -294,9 +304,14 @@ class DownloadRepository internal constructor(
     private fun verifyCompletedLocked(cid: Long): Result<DownloadTask?> {
         val task = readTask(cid) ?: return Result.success(null)
         if (!task.isDone || jobs[cid] != null) return Result.success(task)
-        if (isCompleteOnDisk(cid, task)) return Result.success(task)
+        val valid = try {
+            countDecodablePages(cid, task)
+        } catch (e: IOException) {
+            return Result.failure(e)
+        }
+        if (task.totalPages > 0 && valid == task.totalPages) return Result.success(task)
         val repaired = task.copy(
-            completed = countValidPages(cid, task.totalPages),
+            completed = valid,
             status = DownloadTask.STATUS_FAILED,
             error = INCOMPLETE_ERROR,
         )
@@ -407,8 +422,12 @@ class DownloadRepository internal constructor(
     private fun enqueueLocked(cid: Long, albumId: Long, title: String): EnqueueResult {
         val existing = readTask(cid)
         if (jobs[cid] != null) return EnqueueResult.AlreadyExists
-        if (existing?.isDone == true && isCompleteOnDisk(cid, existing)) {
-            return EnqueueResult.AlreadyExists
+        if (existing?.isDone == true) {
+            try {
+                if (isCompleteOnDisk(cid, existing)) return EnqueueResult.AlreadyExists
+            } catch (e: IOException) {
+                return EnqueueResult.Failed(e.message ?: INCOMPLETE_ERROR)
+            }
         }
 
         val validCompleted = if (existing != null && existing.totalPages > 0) {
@@ -458,7 +477,13 @@ class DownloadRepository internal constructor(
     suspend fun resume(cid: Long): Result<Unit> = submitCommand {
         val task = readTask(cid) ?: return@submitCommand Result.success(Unit)
         if (jobs[cid] != null) return@submitCommand Result.success(Unit)
-        if (task.isDone && isCompleteOnDisk(cid, task)) return@submitCommand Result.success(Unit)
+        if (task.isDone) {
+            try {
+                if (isCompleteOnDisk(cid, task)) return@submitCommand Result.success(Unit)
+            } catch (e: IOException) {
+                return@submitCommand Result.failure(e)
+            }
+        }
         val validCompleted = if (task.totalPages > 0) countValidPages(cid, task.totalPages) else task.completed
         val pending = task.copy(
             completed = validCompleted,
@@ -613,15 +638,18 @@ class DownloadRepository internal constructor(
 
             for (page in manifest.pages) {
                 owner.ensureActive()
-                if (pageFile(cid, page.page) != null) continue
+                val existing = pageFile(cid, page.page)
+                if (existing != null && isDecodableImage(existing.readBytes())) continue
 
                 val bytes = downloadBytes(page.image)
                 if (bytes.isEmpty()) {
                     throw EmptyPageException(page.page)
                 }
+                owner.ensureActive()
+                if (!isDecodableImage(bytes)) throw InvalidImageException()
                 writeIfOwned(cid, owner) {
                     AtomicFile.writeBytes(File(dir(cid), "${page.page}.bin"), bytes)
-                    val next = task.copy(completed = (task.completed + 1).coerceAtMost(task.totalPages))
+                    val next = task.copy(completed = (task.completed + if (existing == null) 1 else 0).coerceAtMost(task.totalPages))
                     lastAttemptedTask = next
                     persistOrThrow(next)
                     task = next
@@ -654,6 +682,8 @@ class DownloadRepository internal constructor(
             finishFailedWorker(cid, owner, DownloadTask.STATUS_FAILED, lastAttemptedTask, META_WRITE_ERROR)
         } catch (_: EmptyPageException) {
             finishFailedWorker(cid, owner, DownloadTask.STATUS_FAILED, lastAttemptedTask, EMPTY_PAGE_ERROR)
+        } catch (_: InvalidImageException) {
+            finishFailedWorker(cid, owner, DownloadTask.STATUS_FAILED, lastAttemptedTask, INVALID_IMAGE_ERROR)
         } catch (e: IncompleteDownloadException) {
             finishFailedWorker(cid, owner, DownloadTask.STATUS_FAILED, lastAttemptedTask, e.message ?: INCOMPLETE_ERROR)
         } catch (_: Throwable) {
@@ -674,6 +704,7 @@ class DownloadRepository internal constructor(
         internal const val META_WRITE_ERROR = "本地下載狀態保存失敗，請檢查儲存空間後重試"
         internal const val DELETE_ERROR = "刪除失敗，本地檔案仍保留"
         internal const val INCOMPLETE_ERROR = "下載檔案不完整，請重試"
+        internal const val INVALID_IMAGE_ERROR = "下載的圖片無法解碼，請重試"
         internal const val EMPTY_PAGE_ERROR = "圖片下載結果為空，請重試"
         internal const val EMPTY_MANIFEST_ERROR = "章節圖片清單為空，無法完成下載"
         internal const val INVALID_MANIFEST_ERROR = "章節圖片清單異常，無法完成下載"
@@ -696,8 +727,20 @@ class DownloadRepository internal constructor(
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
                 comicRead = { api.comicRead(it) },
                 downloadBytes = { api.downloadBytes(it) },
+                isDecodableImage = ::isDecodableDownload,
                 ioDispatcher = Dispatchers.IO,
             )
         }
     }
+}
+
+private fun isDecodableDownload(bytes: ByteArray): Boolean {
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    if (options.outWidth <= 0 || options.outHeight <= 0) return false
+    options.inJustDecodeBounds = false
+    options.inSampleSize = PageLoader.computeSampleSize(options.outWidth, options.outHeight, 256)
+    val image = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return false
+    image.recycle()
+    return true
 }

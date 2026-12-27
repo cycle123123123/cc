@@ -23,5 +23,10 @@ internal fun favoriteTitle(name: String): String? {
     return (listOf(key) + extraParts).joinToString("|")
 }
 
+private val favoriteAuthorSeparator = Regex("[、,，;；|｜]|\\s+[/&]\\s+")
+
+internal fun splitFavoriteAuthors(author: String): List<String> =
+    author.split(favoriteAuthorSeparator).map(String::trim).filter(String::isNotEmpty)
+
 internal fun favoriteAuthor(author: String): String =
     canonicalText(author).filter(Char::isLetterOrDigit)

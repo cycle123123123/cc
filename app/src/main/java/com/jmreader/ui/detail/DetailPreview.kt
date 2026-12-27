@@ -100,7 +100,7 @@ internal fun PreviewStrip(
         )
         if (state.failed) {
             TextButton(onClick = { scope.launch { load(retry = true) } }) { Text("預覽載入失敗，點擊重試") }
-            return@Column
+            if (thumbs.isEmpty()) return@Column
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -201,9 +201,10 @@ internal fun PreviewViewer(
                 modifier = Modifier.fillMaxSize(),
             ) { pageIndex ->
                 val page = pages[pageIndex]
+                var failed by remember(page.page) { mutableStateOf(false) }
 
-                LaunchedEffect(page.page) {
-                    if (loadedBitmaps[page.page] != null) return@LaunchedEffect
+                LaunchedEffect(page.page, failed) {
+                    if (failed || loadedBitmaps[page.page] != null) return@LaunchedEffect
                     val loaded = runCatchingCancellable {
                         repo.loadPage(
                             cid = chapterId,
@@ -214,7 +215,7 @@ internal fun PreviewViewer(
                             targetWidth = screenWidth,
                         )
                     }.getOrNull()
-                    if (loaded != null) loadedBitmaps[page.page] = loaded
+                    if (loaded != null) loadedBitmaps[page.page] = loaded else failed = true
                 }
 
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -227,6 +228,10 @@ internal fun PreviewViewer(
                             onZoomChanged = { zoomed = it },
                             onLongPress = { bmp -> saveCurrent(bmp, page.page) },
                         )
+                    } else if (failed) {
+                        TextButton(onClick = { failed = false }) {
+                            Text("圖片載入失敗，點擊重試", color = Color.White)
+                        }
                     } else {
                         CircularProgressIndicator(color = Color.White)
                     }

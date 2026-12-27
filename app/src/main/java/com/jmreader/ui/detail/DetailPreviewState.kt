@@ -43,7 +43,7 @@ internal class DetailPreviewState<T : Any>(val chapterId: Long) {
                 ready[page.page] = image
                 thumbs = picked.mapNotNull { selected -> ready[selected.page]?.let { selected to it } }
             }
-            completed = picked.isEmpty() || thumbs.isNotEmpty()
+            completed = picked.all { it.page in ready }
             failed = !completed
         } finally {
             loading = false

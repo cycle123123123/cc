@@ -28,6 +28,30 @@ class DetailPreviewStateTest {
         assertEquals(PREVIEW_COUNT, requests.size)
     }
 
+    @Test fun partialFailureKeepsSuccessfulPagesAndRetriesOnlyTheMissingPage() = runTest {
+        val state = DetailPreviewState<Int>(14)
+        val calls = mutableListOf<Int>()
+        state.load({ comic }, { _, page ->
+            calls += page.page
+            if (calls.size == 2) error("temporary failure")
+            page.page
+        })
+        assertTrue(state.failed)
+        assertEquals(PREVIEW_COUNT - 1, state.thumbs.size)
+        val missing = calls[1]
+        val retryCalls = mutableListOf<Int>()
+        suspend fun retry(manual: Boolean) = state.load({ error("unexpected read") }, { _, page ->
+            retryCalls += page.page
+            page.page
+        }, retry = manual)
+        retry(false)
+        assertTrue(retryCalls.isEmpty())
+        retry(true)
+        assertEquals(listOf(missing), retryCalls)
+        assertTrue(state.completed)
+        assertEquals(calls, state.thumbs.map { it.first.page })
+    }
+
     @Test fun cancellationRetainsDecodedPagesAndResumesOnlyMissingOnes() = runTest {
         val state = DetailPreviewState<Int>(14)
         val secondPage = CompletableDeferred<Unit>()

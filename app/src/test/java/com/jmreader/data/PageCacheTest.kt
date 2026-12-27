@@ -1,6 +1,8 @@
 package com.jmreader.data
 
+import com.jmreader.data.model.JmException
 import com.jmreader.data.page.PageCache
+import kotlinx.coroutines.test.runTest
 
 import java.io.File
 import java.io.IOException
@@ -42,6 +44,23 @@ class PageCacheTest {
         assertNotNull(bytes)
         assertEquals(400, bytes!!.size)
         assertEquals(7.toByte(), bytes[0])
+    }
+
+    @Test
+    fun `invalid cached page is replaced only after a successful decode`() = runTest {
+        fun decode(bytes: ByteArray): Int {
+            if (bytes.single() == 0.toByte()) throw JmException.Parse()
+            return bytes.single().toInt()
+        }
+        cache.write(1, 1, byteArrayOf(0))
+        assertEquals(7, cache.decodeOrFetch(1, 1, { byteArrayOf(7) }, ::decode))
+        assertEquals(7, cache.decodeOrFetch(1, 1, { error("unexpected fetch") }, ::decode))
+        try {
+            cache.decodeOrFetch(1, 2, { byteArrayOf(0) }, ::decode)
+            fail("invalid response should fail")
+        } catch (_: JmException.Parse) {
+            assertNull(cache.read(1, 2))
+        }
     }
 
     @Test

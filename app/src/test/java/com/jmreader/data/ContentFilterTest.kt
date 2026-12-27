@@ -113,6 +113,36 @@ class ContentFilterTest {
     private fun brief(id: String, author: String = "author-$id") = AlbumBrief(id = id, author = author)
 
     @Test
+    fun `sync merges same account edits and removes authors only after their last work`() = runTest {
+        val store = mutableMapOf<String, String>()
+        val (filter, _) = newFilter(favStore = store)
+        val session = Any()
+        filter.setActiveUid("A")
+        filter.recordFavorite("1", listOf("Alice Smith"), true, "A")
+        filter.syncFromFavorites("A", session, { session }, {
+            filter.recordFavorite("1", listOf("Alice Smith"), false, "A")
+            filter.recordFavorite("3", listOf("Alice Smith", "Bob"), true, "A")
+            FavoritePage(listOf(brief("1", "Alice Smith"), brief("2", "Bob")), total = "2")
+        })
+        assertEquals(setOf("2", "3"), filter.rules.value.favoritedAlbums.toSet())
+        val (reloaded, _) = newFilter(favStore = store)
+        reloaded.setActiveUid("A")
+        reloaded.recordFavorite("3", emptyList(), false, "A")
+        assertEquals(listOf("Bob"), reloaded.rules.value.favoritedAuthors)
+        reloaded.recordFavorite("2", emptyList(), false, "A")
+        assertTrue(reloaded.rules.value.favoritedAuthors.isEmpty())
+    }
+
+    @Test
+    fun `duplicate rules are normalized on load and restore`() {
+        val (filter, _) = newFilter("""{"keywords":["one","one"]}""")
+        assertEquals(listOf("one"), filter.rules.value.keywords)
+        filter.restore(BlockRules(authors = listOf("A", "A"), albums = listOf("1", "1")))
+        assertEquals(listOf("A"), filter.rules.value.authors)
+        assertEquals(listOf("1"), filter.rules.value.albums)
+    }
+
+    @Test
     fun `page 2 failure preserves previous complete snapshot and syncedAt then retry succeeds`() = runTest {
         val favStore = mutableMapOf<String, String>()
         val (filter, _) = newFilter(favStore = favStore)

@@ -37,18 +37,10 @@ internal class PageLoader(
         scrambleId: Long,
         targetWidth: Int,
     ): Bitmap = withContext(Dispatchers.IO) {
-        decodePageBytes(
+        suspend fun decode(bytes: ByteArray): Bitmap = decodePageBytes(
             url = url,
             targetWidth = targetWidth,
-            loadBytes = {
-                val local = localPage(cid, page)
-                local?.readBytes()
-                    ?: pageCache.read(cid, page)
-                    ?: fetchBytes(url).also { bytes ->
-                        currentCoroutineContext().ensureActive()
-                        pageCache.write(cid, page, bytes)
-                    }
-            },
+            loadBytes = { bytes },
             readBounds = { bytes ->
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -69,6 +61,10 @@ internal class PageLoader(
                 if (!bitmap.isRecycled) bitmap.recycle()
             },
         )
+        currentCoroutineContext().ensureActive()
+        val local = localPage(cid, page)
+        if (local != null) decode(local.readBytes())
+        else pageCache.decodeOrFetch(cid, page, { fetchBytes(url) }, ::decode)
     }
 
     internal companion object {

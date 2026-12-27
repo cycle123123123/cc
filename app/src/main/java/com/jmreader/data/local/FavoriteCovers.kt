@@ -16,10 +16,12 @@ import com.jmreader.core.CoverSignature
 import com.jmreader.core.closestFavorite
 import com.jmreader.core.favoriteAuthor
 import com.jmreader.core.favoriteTitle
+import com.jmreader.core.splitFavoriteAuthors
 import com.jmreader.core.runCatchingCancellable
 import com.jmreader.data.JmRepository
 import com.jmreader.data.model.AlbumBrief
 import com.jmreader.data.model.FavoritePage
+import com.jmreader.data.model.JmException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -45,9 +47,10 @@ internal class CoverIndex(
 ) {
     private val titles = entries.values.mapNotNull { album ->
         val title = favoriteTitle(album.name) ?: return@mapNotNull null
-        val author = favoriteAuthor(album.author).takeIf(String::isNotEmpty) ?: return@mapNotNull null
-        (author to title) to album.id
-    }.toMap()
+        album.localAuthors.ifEmpty { splitFavoriteAuthors(album.author) }
+            .map(::favoriteAuthor).filter(String::isNotEmpty)
+            .map { author -> (author to title) to album.id }
+    }.flatten().toMap()
 
     fun byTitle(title: String, authors: List<String>): String? {
         val key = favoriteTitle(title) ?: return null
@@ -67,6 +70,7 @@ internal class FavoriteCovers(
     private val comparisonDispatcher = Dispatchers.Default.limitedParallelism(2)
     private var changesUid = ""
     private val changes = mutableMapOf<String, AlbumBrief?>()
+    private val observed = mutableMapOf<String, AlbumBrief>()
 
     private fun prefs(uid: String) = context.getSharedPreferences("covers_v1_" + uid, Context.MODE_PRIVATE)
 
@@ -75,6 +79,7 @@ internal class FavoriteCovers(
             if (changesUid != uid) {
                 changesUid = uid
                 changes.clear()
+                observed.clear()
             }
             changes[album.id] = album.takeIf { added }
             val active = state.value
@@ -90,6 +95,7 @@ internal class FavoriteCovers(
             if (changesUid != uid) {
                 changesUid = uid
                 changes.clear()
+                observed.clear()
             }
             val active = state.value
             val existing = active.takeIf { it.uid == uid }?.entries.orEmpty()
@@ -98,7 +104,7 @@ internal class FavoriteCovers(
                 if (album.id.toLongOrNull()?.let { it > 0 } != true || changes.containsKey(album.id)) continue
                 val cached = existing[album.id]
                 if (cached?.name == album.name && cached.author == album.author) continue
-                changes[album.id] = album
+                observed[album.id] = album
                 updated = true
             }
             if (updated && active.uid == uid) {
@@ -117,6 +123,7 @@ internal class FavoriteCovers(
         synchronized(lock) {
             val visible = rows.toMutableMap()
             if (changesUid == uid) {
+                visible.putAll(observed)
                 for ((id, album) in changes) {
                     if (album == null) visible.remove(id) else visible[id] = album
                 }
@@ -126,38 +133,54 @@ internal class FavoriteCovers(
     }
 
     suspend fun runWhileVisible() = withContext(Dispatchers.IO) {
-        repo.auth.member.map { it?.uid }.distinctUntilChanged().collectLatest { uid ->
-            val session = repo.auth.accountSession
-            if (uid.isNullOrBlank() || session?.uid != uid) {
+        repo.auth.member.map { repo.auth.accountSession }.distinctUntilChanged().collectLatest { session ->
+            val uid = session?.uid
+            if (uid.isNullOrBlank()) {
                 state.value = CoverIndex()
                 return@collectLatest
             }
             val store = prefs(uid)
-            var verifyAfter = store.getLong("favoritesAt", 0L)
+            var verifyAfter = store.getLong("verifiedFavoritesAt", 0L)
             while (repo.auth.accountSession === session) {
                 val cachedAlbums = store.getString("albums", null)
                     ?.let { runCatching { json.decodeFromString(albums, it) }.getOrNull() }
-                var catalogReady = cachedAlbums != null
+                var catalogReady = verifyAfter > 0 && cachedAlbums != null
                 var rows = cachedAlbums.orEmpty().associateBy(AlbumBrief::id)
                 val signatures = loadSignatures(uid, rows.keys)
                 publish(uid, rows, signatures, syncing = true, catalogReady = catalogReady)
                 try {
                     if (System.currentTimeMillis() >= verifyAfter) {
                         val expected = repo.auth.member.value?.totalFavorites ?: 0
-                        val updated = readFavorites(expected)
+                        val updated = readCompleteFavoriteCatalog(
+                            expected,
+                            { page ->
+                                if (repo.auth.accountSession !== session) throw kotlinx.coroutines.CancellationException()
+                                repo.favorites(page)
+                            },
+                            { page ->
+                                if (repo.auth.accountSession !== session) throw kotlinx.coroutines.CancellationException()
+                                repo.favoritesByUpdate(page)
+                            },
+                        )
                         currentCoroutineContext().ensureActive()
                         if (repo.auth.accountSession !== session) return@collectLatest
-                        rows = updated
-                        catalogReady = true
-                        synchronized(lock) {
-                            if (changesUid == uid) {
-                                changes.entries.removeAll { (id, album) -> (id in rows) == (album != null) }
+                        rows = synchronized(lock) {
+                            val previous = rows
+                            updated.mapValues { (id, album) ->
+                                val known = (if (changesUid == uid) changes[id] else null) ?: previous[id]
+                                album.copy(localAuthors = album.localAuthors.ifEmpty { known?.localAuthors.orEmpty() })
+                            }.also { verified ->
+                                if (changesUid == uid) {
+                                    observed.clear()
+                                    changes.entries.removeAll { (id, album) -> (id in verified) == (album != null) }
+                                }
                             }
                         }
+                        catalogReady = true
                         verifyAfter = System.currentTimeMillis() + 30 * 60_000L
                         store.edit()
                             .putString("albums", json.encodeToString(albums, rows.values.toList()))
-                            .putLong("favoritesAt", verifyAfter)
+                            .putLong("verifiedFavoritesAt", verifyAfter)
                             .apply()
                         signatures.keys.retainAll(rows.keys)
                         signatures.putAll(loadSignatures(uid, rows.keys - signatures.keys))
@@ -204,30 +227,6 @@ internal class FavoriteCovers(
                 ?.let { runCatching { Base64.decode(it, Base64.NO_WRAP) }.getOrNull() }
             bytes?.let(CoverSignature::decode)?.let { id to it }
         }.toMap(mutableMapOf())
-    }
-
-    private suspend fun readFavorites(expected: Int): Map<String, AlbumBrief> {
-        val entries = linkedMapOf<String, AlbumBrief>()
-        suspend fun read(fetch: suspend (Int) -> FavoritePage): Int {
-            var expectedFromPage = 0
-            val seen = hashSetOf<String>()
-            var page = 1
-            while (true) {
-                val response = fetch(page)
-                if (page == 1) expectedFromPage = requireNotNull(response.total.toIntOrNull())
-                val valid = response.list.filter { (it.id.toLongOrNull() ?: 0L) > 0L }
-                valid.forEach { entries[it.id] = it }
-                val advanced = seen.addAll(valid.map(AlbumBrief::id))
-                if (!advanced || seen.size >= expectedFromPage) break
-                page++
-            }
-            return expectedFromPage
-        }
-        val count = read { repo.favorites(it) }
-        // The service reports at most 1200 in one ordering. A second ordering can expose omitted IDs.
-        if (entries.size < maxOf(expected, count) || count >= 1200) read { repo.favoritesByUpdate(it) }
-        check(entries.isNotEmpty() || maxOf(expected, count) == 0)
-        return entries
     }
 
     private fun unmetered(): Boolean {
@@ -286,4 +285,40 @@ internal class FavoriteCovers(
     private companion object {
         const val LOG_TAG = "JMFavoriteCovers"
     }
+}
+
+/** A partial traversal must never replace the last verified catalog. */
+internal suspend fun readCompleteFavoriteCatalog(
+    expected: Int,
+    fetchNewest: suspend (Int) -> FavoritePage,
+    fetchUpdated: suspend (Int) -> FavoritePage,
+): Map<String, AlbumBrief> {
+    val entries = linkedMapOf<String, AlbumBrief>()
+    suspend fun read(fetch: suspend (Int) -> FavoritePage): Int {
+        var total = 0
+        val seen = hashSetOf<String>()
+        for (page in 1..120) {
+            currentCoroutineContext().ensureActive()
+            val response = fetch(page)
+            val reported = response.total.toIntOrNull()?.takeIf { it >= 0 }
+                ?: throw JmException.Parse()
+            total = maxOf(total, reported)
+            val valid = response.list.filter { (it.id.toLongOrNull() ?: 0) > 0 }
+            if (reported == 0 && valid.isNotEmpty()) throw JmException.Parse()
+            valid.forEach { entries[it.id] = it }
+            if (!seen.addAll(valid.map(AlbumBrief::id)) || seen.size >= total) break
+        }
+        return total
+    }
+
+    val newestTotal = read(fetchNewest)
+    var reportedTotal = newestTotal
+    if (entries.size < maxOf(expected, newestTotal) || newestTotal >= 1200) {
+        reportedTotal = maxOf(newestTotal, read(fetchUpdated))
+    }
+    // At the service cap the page totals alone cannot prove that no IDs were omitted.
+    if ((reportedTotal == 1200 && expected <= 1200) || entries.size < maxOf(expected, reportedTotal)) {
+        throw JmException.Parse()
+    }
+    return entries
 }

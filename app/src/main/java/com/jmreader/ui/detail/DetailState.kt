@@ -124,7 +124,7 @@ class DetailState(
             }
             container.contentFilter.recordFavorite(
                 albumId.toString(),
-                detail?.author?.joinToString(" ") ?: "",
+                detail?.author.orEmpty(),
                 isFavorite,
                 expectedUid = sessionAtStart?.uid,
             )
@@ -133,7 +133,8 @@ class DetailState(
                     sessionAtStart.uid,
                     com.jmreader.data.model.AlbumBrief(
                         id = albumId.toString(), name = detail?.name.orEmpty(),
-                        author = detail?.author?.joinToString(" ").orEmpty(),
+                        author = detail?.author?.joinToString("、").orEmpty(),
+                        localAuthors = detail?.author.orEmpty(),
                     ),
                     isFavorite,
                 )

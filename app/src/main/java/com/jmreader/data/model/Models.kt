@@ -17,6 +17,7 @@ data class AlbumBrief(
     val author: String = "",
     @SerialName("update_at") val updateAt: Long = 0,
     val category: Named? = null,
+    val localAuthors: List<String> = emptyList(),
 )
 
 @Serializable

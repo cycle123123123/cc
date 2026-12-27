@@ -25,13 +25,13 @@ import com.jmreader.ui.components.AlbumGrid
 import com.jmreader.ui.theme.IosBlue
 import com.jmreader.ui.theme.IosLabelSecondary
 import java.text.Normalizer
+import com.jmreader.core.splitFavoriteAuthors
 
 internal class AuthorFavoritesState {
     var selected by mutableStateOf(false)
     val grid = LazyGridState()
 }
 
-private val authorSeparator = Regex("[、,，;；|｜]|\\s+[/&]\\s+")
 
 private fun authorKey(name: String) =
     Normalizer.normalize(name.trim(), Normalizer.Form.NFKC).lowercase()
@@ -40,7 +40,8 @@ internal fun favoritesByAuthor(entries: Collection<AlbumBrief>, author: String):
     val key = authorKey(author)
     if (key.isBlank()) return emptyList()
     return entries.filter { album ->
-        authorKey(album.author) == key || album.author.split(authorSeparator).any { authorKey(it) == key }
+        val names = album.localAuthors.ifEmpty { listOf(album.author) + splitFavoriteAuthors(album.author) }
+        names.any { authorKey(it) == key }
     }
 }
 

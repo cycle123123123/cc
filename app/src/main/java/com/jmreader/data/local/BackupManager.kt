@@ -189,6 +189,9 @@ object BackupManager {
         // 兼容舊版備份但絕不導入帳號關聯的收藏快照
         return data.copy(
             blocks = data.blocks.copy(
+                keywords = data.blocks.keywords.distinct(),
+                authors = data.blocks.authors.distinct(),
+                albums = data.blocks.albums.distinct(),
                 favoritedAlbums = emptyList(),
                 favoritedAuthors = emptyList(),
                 syncedAt = 0L,

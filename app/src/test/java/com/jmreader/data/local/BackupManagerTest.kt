@@ -35,6 +35,21 @@ class BackupManagerTest {
     )
 
     @Test
+    fun `restore removes duplicate block keys while keeping first occurrence order`() {
+        val backup = sample().copy(
+            blocks = BlockRules(
+                keywords = listOf("first", "second", "first"),
+                authors = listOf("author", "author"),
+                albums = listOf("42", "42"),
+            ),
+        )
+        val restored = BackupManager.decodeForRestore(BackupManager.encode(backup))
+        assertEquals(listOf("first", "second"), restored.blocks.keywords)
+        assertEquals(listOf("author"), restored.blocks.authors)
+        assertEquals(listOf("42"), restored.blocks.albums)
+    }
+
+    @Test
     fun `json round trip keeps every field`() {
         val encoded = BackupManager.encode(sample())
         val decoded = BackupManager.decode(encoded)

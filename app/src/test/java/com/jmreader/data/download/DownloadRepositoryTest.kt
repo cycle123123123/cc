@@ -1612,6 +1612,41 @@ class DownloadRepositoryTest {
     }
 
     @Test
+    fun `nonempty corrupt responses fail and retry repairs a corrupt saved page`() = runTest {
+        var good = false
+        val requests = mutableListOf<String>()
+        val repo = DownloadRepository(
+            root = tmp.root,
+            scope = backgroundScope,
+            comicRead = ::twoPageComic,
+            downloadBytes = { url ->
+                requests += url
+                byteArrayOf(if (url.endsWith("2.jpg") && !good) 0 else 1)
+            },
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+            isDecodableImage = { it.firstOrNull() == 1.toByte() },
+        )
+        repo.enqueue(102, 1, "test")
+        runCurrent()
+        assertEquals(DownloadRepository.INVALID_IMAGE_ERROR, repo.get(102)?.error)
+        assertNull(repo.pageFile(102, 2))
+
+        good = true
+        repo.resume(102)
+        runCurrent()
+        assertEquals(DownloadTask.STATUS_DONE, repo.get(102)?.status)
+        repo.pageFile(102, 2)!!.writeBytes(byteArrayOf(0))
+        assertEquals(DownloadTask.STATUS_FAILED, repo.verifyCompleted(102).getOrThrow()?.status)
+
+        requests.clear()
+        repo.resume(102)
+        runCurrent()
+        assertEquals(listOf("102-2.jpg"), requests)
+        assertEquals(DownloadTask.STATUS_DONE, repo.get(102)?.status)
+        assertArrayEquals(byteArrayOf(1), repo.pageFile(102, 2)?.readBytes())
+    }
+
+    @Test
     fun `empty bytes response is not written to disk fails visibly and retries missing page only`() = runTest {
         val emptyPage2 = AtomicBoolean(true)
         val downloads = mutableListOf<String>()
