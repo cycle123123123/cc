@@ -19,7 +19,6 @@ data class DownloadTask(
 ) {
     val isRunning: Boolean get() = status == STATUS_RUNNING
     val isDone: Boolean get() = status == STATUS_DONE
-    val isPaused: Boolean get() = status == STATUS_PAUSED
     val isFailed: Boolean get() = status == STATUS_FAILED
     val progress: Float get() = if (totalPages <= 0) 0f else completed.toFloat() / totalPages
 

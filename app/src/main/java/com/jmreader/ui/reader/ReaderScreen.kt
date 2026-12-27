@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -573,8 +574,8 @@ fun ReaderScreen(
 
         AnimatedVisibility(
             visible = uiVisible,
-            enter = slideInVertically { -it } + fadeIn(),
-            exit = slideOutVertically { -it } + fadeOut(),
+            enter = slideInVertically(spring(0.88f, 520f)) { -it / 2 } + fadeIn(tween(155)),
+            exit = slideOutVertically(tween(170)) { -it / 2 } + fadeOut(tween(145)),
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
             ReaderTopBar(
@@ -587,8 +588,8 @@ fun ReaderScreen(
 
         AnimatedVisibility(
             visible = uiVisible,
-            enter = slideInVertically { it } + fadeIn(),
-            exit = slideOutVertically { it } + fadeOut(),
+            enter = slideInVertically(spring(0.88f, 520f)) { it / 2 } + fadeIn(tween(155)),
+            exit = slideOutVertically(tween(170)) { it / 2 } + fadeOut(tween(145)),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             val seriesIndex = chapters.indexOfFirst { it.id == cid }

@@ -152,13 +152,6 @@ class ReadingStats private constructor(context: Context) {
             return count
         }
 
-        fun dayLabel(day: Int): String {
-            val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
-                timeInMillis = day.toLong() * MILLIS_PER_DAY
-            }
-            return "${cal.get(Calendar.MONTH) + 1}/${cal.get(Calendar.DAY_OF_MONTH)}"
-        }
-
         fun weekdayLabel(day: Int): String {
             val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
                 timeInMillis = day.toLong() * MILLIS_PER_DAY

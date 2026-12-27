@@ -4,7 +4,7 @@ import com.jmreader.ui.search.AlbumQueryState
 sealed interface Screen {
     data class Search(val query: String = "", val state: AlbumQueryState = AlbumQueryState()) : Screen
     data class AuthorWorks(val name: String, val state: AlbumQueryState = AlbumQueryState()) : Screen
-    data class Detail(val id: Long) : Screen
+    data class Detail(val id: Long, val origin: androidx.compose.ui.geometry.Rect? = null) : Screen
     data class Reader(
         val aid: Long,
         val cid: Long,

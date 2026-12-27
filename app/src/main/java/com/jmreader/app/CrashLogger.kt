@@ -40,17 +40,6 @@ object CrashLogger {
         crashDir(context).listFiles()?.forEach { it.delete() }
     }
 
-    /**
-     * 生成一份可直接分享的純文字報告：設備信息 + 全部崩潰堆棧。
-     * 寫在 cacheDir/diag/ 下，通過 FileProvider 分享。
-     */
-    fun buildReport(context: Context): File {
-        val dir = File(context.cacheDir, "diag").apply { mkdirs() }
-        val out = File(dir, "jmreader-diagnostics.txt")
-        out.writeText(reportText(context))
-        return out
-    }
-
     /** 報告正文（分享時直接當文本發出去，不依賴 FileProvider）。 */
     fun reportText(context: Context): String = buildString {
         appendLine("JMReader 診斷報告")

@@ -241,7 +241,6 @@ internal fun SettingsGroup(
                         pendingRestore = null
                         val message = when (val outcome = container.restoreBackup(backup)) {
                             is BackupRestoreOutcome.Queued -> outcome.message()
-                            is BackupRestoreOutcome.Applied -> outcome.message()
                             is BackupRestoreOutcome.Failed -> outcome.message()
                         }
                         toast(message)

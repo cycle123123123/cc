@@ -44,27 +44,6 @@ function Test-SingleUtf8Bom {
     Assert-True ($errors.Count -eq 0) "$Path 存在 PowerShell 语法错误: $(($errors | ForEach-Object { $_.Message }) -join '; ')"
 }
 
-function New-ValidApkZip {
-    param([string]$ZipPath)
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $dir = Split-Path -Parent $ZipPath
-    if (-not (Test-Path -LiteralPath $dir)) {
-        New-Item -ItemType Directory -Path $dir -Force | Out-Null
-    }
-    if (Test-Path -LiteralPath $ZipPath) {
-        Remove-Item -LiteralPath $ZipPath -Force
-    }
-    $tempStage = Join-Path ([System.IO.Path]::GetTempPath()) ("jm_apk_stage_" + [guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $tempStage -Force | Out-Null
-    try {
-        [System.IO.File]::WriteAllText((Join-Path $tempStage 'AndroidManifest.xml'), 'fake-manifest', [System.Text.Encoding]::UTF8)
-        [System.IO.File]::WriteAllText((Join-Path $tempStage 'classes.dex'), 'fake-dex-payload-0123456789', [System.Text.Encoding]::UTF8)
-        [System.IO.Compression.ZipFile]::CreateFromDirectory($tempStage, $ZipPath)
-    } finally {
-        Remove-Item -LiteralPath $tempStage -Recurse -Force -ErrorAction SilentlyContinue
-    }
-}
-
 function Invoke-IsolatedScenario {
     param(
         [string]$ScenarioName,

@@ -58,12 +58,6 @@ internal class AccountApi(
         return runCatching { json.decodeFromString(SimpleResult.serializer(), body) }.getOrElse { SimpleResult() }
     }
 
-    /** 收藏 / 取消收藏。接口为 POST favorite，form 里带 aid。 */
-    suspend fun addFavorite(aid: Long): Boolean {
-        authedForm("favorite", mapOf("aid" to aid.toString()))
-        return true
-    }
-
     /** 点赞（切换）。接口为 POST like，form 里带 id。 */
     suspend fun toggleLike(aid: Long): Boolean {
         authedForm("like", mapOf("id" to aid.toString()))

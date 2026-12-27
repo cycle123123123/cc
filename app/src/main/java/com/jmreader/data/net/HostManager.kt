@@ -89,10 +89,6 @@ internal class HostManager(
         return "$imgBase/media/albums/$albumId$suffix.jpg"
     }
 
-    /** 把接口返回的 `/media/...` 相对路径拼成完整地址。 */
-    fun assetUrl(path: String): String =
-        if (path.startsWith("http")) path else imgBase + path
-
     suspend fun ensureReady() {
         if (apiBase != null) return
 

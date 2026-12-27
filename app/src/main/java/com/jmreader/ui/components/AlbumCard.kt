@@ -1,6 +1,17 @@
 package com.jmreader.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import com.jmreader.ui.navigation.CoverSource
+import com.jmreader.ui.navigation.LocalCoverClicks
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -49,21 +60,37 @@ fun AlbumCard(
         LaunchedEffect(album.id) { onVisible() }
     }
     val coverShape = RoundedCornerShape(10.dp)
+    val source = remember(album.id) { CoverSource() }
+    val clicks = LocalCoverClicks.current
+    val open = { clicks.dispatch(source, onClick) }
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale = animateFloatAsState(
+        if (pressed) 0.964f else 1f,
+        animationSpec = if (pressed) tween(85) else spring(dampingRatio = 0.76f, stiffness = 560f),
+        label = "coverPress",
+    )
     val clickModifier = if (onLongClick != null) {
         Modifier
             .clip(RoundedCornerShape(10.dp))
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(interactionSource = interaction, indication = null, onClick = open, onLongClick = onLongClick)
     } else {
         Modifier
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = interaction, indication = null, onClick = open)
     }
 
-    Column(modifier = clickModifier) {
+    Column(
+        modifier = Modifier.graphicsLayer {
+            scaleX = scale.value
+            scaleY = scale.value
+        }.then(clickModifier),
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(3f / 4f)
+                .onGloballyPositioned { source.coordinates = it }
                 .shadow(2.dp, coverShape, clip = false)
                 .clip(coverShape)
                 .background(IosFillGray)

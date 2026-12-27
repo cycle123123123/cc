@@ -5,7 +5,6 @@ import android.content.Context
 import com.jmreader.data.FavoriteWatch
 import com.jmreader.data.JmRepository
 import com.jmreader.data.download.DownloadRepository
-import com.jmreader.data.local.AlbumMetaCache
 import com.jmreader.data.local.AppPrefs
 import com.jmreader.data.local.BackupData
 import com.jmreader.data.local.BackupManager
@@ -46,9 +45,6 @@ class AppContainer(context: Context) {
 
     val appPrefs: AppPrefs = AppPrefs.of(context)
 
-    /** 全局卡片角标缓存（object，本身即单例）。 */
-    val albumMetaCache: AlbumMetaCache = AlbumMetaCache
-
     init {
         contentFilter.bindAccount(repository.auth.member)
     }
@@ -64,8 +60,6 @@ class AppContainer(context: Context) {
         search = searchHistory,
         reader = readerPrefs,
     )
-
-    fun exportBackupJson(): String = BackupManager.encode(collectBackupData())
 
     /** 先完整校驗再套用備份，並明確回傳「已套用且寫入已排隊」或「失敗」。 */
     fun restoreBackup(data: BackupData): BackupRestoreOutcome = BackupManager.applyWithStatus(

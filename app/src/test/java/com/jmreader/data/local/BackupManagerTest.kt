@@ -204,7 +204,7 @@ class BackupManagerTest {
         assertTrue(calls.isEmpty())
 
         // Valid backup applies & explicitly reports queued (not persisted!)
-        val valid = BackupManager.applyWithStatus(sample(), targets, queuedDiskWrite = true)
+        val valid = BackupManager.applyWithStatus(sample(), targets)
         assertTrue(valid is BackupRestoreOutcome.Queued)
         val queued = valid as BackupRestoreOutcome.Queued
         assertEquals(3, queued.appliedCount)

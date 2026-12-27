@@ -2,10 +2,6 @@ package com.jmreader.data.net
 
 import com.jmreader.data.JmRepository
 import com.jmreader.data.model.AlbumBrief
-import com.jmreader.data.model.CreatorAuthor
-import com.jmreader.data.model.CreatorAuthorResponse
-import com.jmreader.data.model.CreatorWork
-import com.jmreader.data.model.CreatorWorkResponse
 import com.jmreader.data.model.ForumPage
 import com.jmreader.data.model.PromoteSection
 import com.jmreader.data.model.WeekOptions
@@ -33,24 +29,6 @@ internal class BrowseApi(private val fetcher: ApiFetcher) {
 
     suspend fun randomRecommend(): List<AlbumBrief> =
         fetcher.fetch("random_recommend", emptyMap(), ListSerializer(AlbumBrief.serializer()))
-
-    suspend fun creatorAuthors(page: Int): List<CreatorAuthor> {
-        val response = fetcher.fetch(
-            "creator_author",
-            mapOf("page" to page.toString()),
-            CreatorAuthorResponse.serializer(),
-        )
-        return response.data.content
-    }
-
-    suspend fun creatorWorks(authorId: String, page: Int): List<CreatorWork> {
-        val response = fetcher.fetch(
-            "creator_work",
-            mapOf("author_id" to authorId, "page" to page.toString()),
-            CreatorWorkResponse.serializer(),
-        )
-        return response.data.content
-    }
 
     suspend fun forum(aid: Long, page: Int): ForumPage =
         fetcher.fetch("forum", mapOf("aid" to aid.toString(), "page" to page.toString()), ForumPage.serializer())

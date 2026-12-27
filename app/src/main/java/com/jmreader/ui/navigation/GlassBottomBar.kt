@@ -16,6 +16,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -202,7 +203,7 @@ internal fun GlassBottomBar(
         committed = selected.ordinal
         lensPos.animateTo(
             targetValue = selected.ordinal.toFloat(),
-            animationSpec = spring(dampingRatio = 0.56f, stiffness = 480f),
+            animationSpec = spring(dampingRatio = 0.74f, stiffness = 510f),
         )
     }
 
@@ -320,7 +321,7 @@ internal fun GlassBottomBar(
                             scope.launch {
                                 lensPos.animateTo(
                                     target.toFloat(),
-                                    spring(dampingRatio = 0.56f, stiffness = 480f),
+                                    spring(dampingRatio = 0.74f, stiffness = 510f),
                                 )
                             }
                             if (target != committed) {
@@ -335,7 +336,7 @@ internal fun GlassBottomBar(
                             scope.launch {
                                 lensPos.animateTo(
                                     committed.toFloat(),
-                                    spring(dampingRatio = 0.56f, stiffness = 480f),
+                                    spring(dampingRatio = 0.74f, stiffness = 510f),
                                 )
                             }
                         },
@@ -563,12 +564,17 @@ private fun RowScope.GlassTabItem(
         animationSpec = tween(180),
         label = "tabTint",
     )
-    val iconScale by animateFloatAsState(
-        targetValue = if (selected) 1.08f else 1f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 600f),
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val iconScale = animateFloatAsState(
+        targetValue = when {
+            pressed -> 0.91f
+            selected -> 1.08f
+            else -> 1f
+        },
+        animationSpec = if (pressed) tween(85) else spring(dampingRatio = 0.72f, stiffness = 550f),
         label = "tabScale",
     )
-    val interaction = remember { MutableInteractionSource() }
 
     Column(
         modifier = Modifier
@@ -589,7 +595,10 @@ private fun RowScope.GlassTabItem(
                 tint = tint,
                 modifier = Modifier
                     .size(22.dp)
-                    .scale(iconScale),
+                    .graphicsLayer {
+                        scaleX = iconScale.value
+                        scaleY = iconScale.value
+                    },
             )
             if (badge) {
                 Box(

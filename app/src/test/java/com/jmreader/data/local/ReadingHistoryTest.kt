@@ -30,6 +30,22 @@ class ReadingHistoryTest {
     private val json = Json { ignoreUnknownKeys = true }
     private val listSerializer = ListSerializer(LastRead.serializer())
 
+    private fun storageWithFirstWriteBlocked(
+        started: CompletableDeferred<Unit>,
+        gate: CompletableDeferred<Unit>,
+    ): FakeHistoryStorage {
+        var blockFirst = true
+        return FakeHistoryStorage().apply {
+            onWrite = {
+                if (blockFirst) {
+                    blockFirst = false
+                    started.complete(Unit)
+                    gate.await()
+                }
+            }
+        }
+    }
+
     @Test
     fun `rapid page flips coalesce into single write merging last and history`() = runTest {
         var now = 1_000L
@@ -130,15 +146,7 @@ class ReadingHistoryTest {
         var now = 1_000L
         val gate = CompletableDeferred<Unit>()
         val started = CompletableDeferred<Unit>()
-        var blockFirst = true
-        val storage = FakeHistoryStorage()
-        storage.onWrite = {
-            if (blockFirst) {
-                blockFirst = false
-                started.complete(Unit)
-                gate.await()
-            }
-        }
+        val storage = storageWithFirstWriteBlocked(started, gate)
         val history = ReadingHistory(storage, backgroundScope, debounceMs = 650L, clock = { now++ })
 
         history.save(1L, 100L, "第一話", 9)
@@ -244,15 +252,7 @@ class ReadingHistoryTest {
         var now = 1_000L
         val gate = CompletableDeferred<Unit>()
         val started = CompletableDeferred<Unit>()
-        var blockFirst = true
-        val storage = FakeHistoryStorage()
-        storage.onWrite = {
-            if (blockFirst) {
-                blockFirst = false
-                started.complete(Unit)
-                gate.await()
-            }
-        }
+        val storage = storageWithFirstWriteBlocked(started, gate)
         val history = ReadingHistory(storage, backgroundScope, debounceMs = 650L, clock = { now++ })
 
         history.save(1L, 100L, "舊", 9)
@@ -504,15 +504,7 @@ class ReadingHistoryTest {
         var now = 1_000L
         val gate = CompletableDeferred<Unit>()
         val started = CompletableDeferred<Unit>()
-        var blockFirst = true
-        val storage = FakeHistoryStorage()
-        storage.onWrite = {
-            if (blockFirst) {
-                blockFirst = false
-                started.complete(Unit)
-                gate.await()
-            }
-        }
+        val storage = storageWithFirstWriteBlocked(started, gate)
         val history = ReadingHistory(storage, backgroundScope, debounceMs = 650L, clock = { now++ })
 
         history.save(1L, 100L, "甲", 1)

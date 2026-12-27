@@ -7,6 +7,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.derivedStateOf
+import com.jmreader.ui.navigation.DetailSideInset
+import com.jmreader.ui.navigation.DetailTopInset
+import com.jmreader.ui.navigation.LocalCoverFlight
+import com.jmreader.ui.navigation.MovingCover
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -114,6 +120,9 @@ fun DetailScreen(
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             val album = detail
+            val listState = rememberLazyListState()
+            val atTop by remember(listState) { derivedStateOf { !listState.canScrollBackward } }
+            val flight = LocalCoverFlight.current?.takeIf { atTop }
             when {
                 state.loading -> CircularProgressIndicator(color = IosBlue, modifier = Modifier.align(Alignment.Center))
 
@@ -124,12 +133,14 @@ fun DetailScreen(
                 )
 
                 else -> LazyColumn(
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
+                    state = listState,
+                    contentPadding = PaddingValues(start = DetailSideInset, end = DetailSideInset, top = DetailTopInset, bottom = 32.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     item(key = "header") {
                         DetailHeaderCard(
+                            coverProgress = flight?.progress,
                             repo = repo,
                             album = album,
                             isFavorite = state.isFavorite,
@@ -323,6 +334,9 @@ fun DetailScreen(
                         )
                     }
                 }
+            }
+            if (flight != null && (state.loading || album != null)) {
+                MovingCover(repo.coverUrl(albumId.toString(), tall = true), flight, state.loading)
             }
         }
     }

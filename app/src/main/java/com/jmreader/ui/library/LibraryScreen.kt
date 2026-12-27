@@ -236,13 +236,7 @@ private fun LoggedOutLibrary(
                     versionName = com.jmreader.BuildConfig.VERSION_NAME,
                 )
             }
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                LocalHistoryHeader(
-                    count = localHistory.size,
-                    onClear = { showClearConfirm = true },
-                )
-            }
-            localHistoryEntries(repo, localHistory, onOpen)
+            localHistoryEntries(repo, localHistory, onOpen) { showClearConfirm = true }
         },
     )
 

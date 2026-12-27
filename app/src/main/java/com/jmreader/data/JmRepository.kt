@@ -14,8 +14,6 @@ import com.jmreader.data.model.CategoryResponse
 import com.jmreader.data.model.ChapterEntry
 import com.jmreader.data.model.ChapterInfo
 import com.jmreader.data.model.ComicRead
-import com.jmreader.data.model.CreatorAuthor
-import com.jmreader.data.model.CreatorWork
 import com.jmreader.data.model.FavoritePage
 import com.jmreader.data.model.FavoriteToggleResult
 import com.jmreader.data.model.ForumPage
@@ -161,9 +159,6 @@ class JmRepository(context: Context) {
 
     fun coverUrl(albumId: String, tall: Boolean = false): String = hosts.coverUrl(albumId, tall)
 
-    /** 把接口返回的 `/media/...` 相对路径拼成完整地址。 */
-    fun assetUrl(path: String): String = hosts.assetUrl(path)
-
     // ------------------------------------------------------------ 账号
 
     suspend fun login(username: String, password: String, remember: Boolean = true): Member =
@@ -199,18 +194,6 @@ class JmRepository(context: Context) {
     suspend fun promote(): List<PromoteSection> = browse.promote()
 
     suspend fun randomRecommend(): List<AlbumBrief> = browse.randomRecommend()
-
-    suspend fun creatorAuthors(page: Int): List<CreatorAuthor> = browse.creatorAuthors(page)
-
-    suspend fun creatorWorks(authorId: String, page: Int): List<CreatorWork> = browse.creatorWorks(authorId, page)
-
-    /** 收藏 / 取消收藏。接口为 POST favorite，form 里带 aid。 */
-    suspend fun addFavorite(aid: Long): Boolean {
-        val sessionAtStart = auth.accountSession
-        return account.addFavorite(aid).also {
-            catalog.invalidateAlbum(aid, sessionAtStart ?: auth.accountSession)
-        }
-    }
 
     /** 点赞（切换）。接口为 POST like，form 里带 id。 */
     suspend fun toggleLike(aid: Long): Boolean {

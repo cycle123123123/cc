@@ -84,6 +84,10 @@ import com.jmreader.ui.theme.JmPalette
 
 import kotlinx.coroutines.launch
 
+import com.jmreader.ui.navigation.DetailCoverWidth
+import com.jmreader.ui.navigation.DetailCardInset
+import androidx.compose.runtime.State
+import androidx.compose.ui.graphics.graphicsLayer
 import coil.compose.AsyncImage
 import coil.imageLoader
 import coil.request.ImageRequest
@@ -154,14 +158,10 @@ private fun DetailStatCell(top: String, value: String, sub: String, modifier: Mo
     }
 }
 
-@Composable
-internal fun DetailStat(label: String, value: String, modifier: Modifier = Modifier) {
-    DetailStatCell(top = label, value = value, sub = "", modifier = modifier)
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun Header(
+    coverProgress: State<Float>?,
     repo: JmRepository,
     album: AlbumDetail,
     isFavorite: Boolean,
@@ -196,8 +196,12 @@ internal fun Header(
             contentDescription = album.name,
             contentScale = ContentScale.Crop,
             modifier = Modifier
-                .width(114.dp)
+                .width(DetailCoverWidth)
                 .aspectRatio(3f / 4f)
+                .graphicsLayer {
+                    val progress = coverProgress?.value ?: 1f
+                    alpha = ((progress - 0.9f) * 10f).coerceIn(0f, 1f)
+                }
                 .shadow(4.dp, coverShape, clip = false)
                 .clip(coverShape)
                 .background(IosFillGray)
@@ -365,6 +369,7 @@ internal fun Header(
 /** 「详情」页顶部整张卡片：封面/操作栏 + 数据条 + 内页预览。 */
 @Composable
 internal fun DetailHeaderCard(
+    coverProgress: State<Float>?,
     repo: JmRepository,
     album: AlbumDetail,
     isFavorite: Boolean,
@@ -387,9 +392,10 @@ internal fun DetailHeaderCard(
             .clip(RoundedCornerShape(16.dp))
             .background(IosCardWhite)
             .border(0.5.dp, IosHairline, RoundedCornerShape(16.dp))
-            .padding(14.dp),
+            .padding(DetailCardInset),
     ) {
         Header(
+            coverProgress = coverProgress,
             repo = repo,
             album = album,
             isFavorite = isFavorite,

@@ -47,14 +47,6 @@ sealed interface BackupRestoreOutcome {
             "已套用 $appliedCount 條記錄，背景寫入已排隊（尚未確認落盤）"
     }
 
-    data class Applied(
-        val appliedCount: Int,
-        val manualBlockRulesCount: Int,
-    ) : BackupRestoreOutcome {
-        fun message(): String =
-            "已套用 $appliedCount 條記錄"
-    }
-
     data class Failed(
         val reason: String,
         val partiallyApplied: Boolean = false,
@@ -327,13 +319,11 @@ object BackupManager {
             override fun restoreProgress(progress: Map<String, Int>, bookmarks: Map<String, Int>) =
                 reader.restoreProgress(progress, bookmarks)
         },
-        queuedDiskWrite = true,
     )
 
     internal fun applyWithStatus(
         data: BackupData,
         targets: BackupRestoreTargets,
-        queuedDiskWrite: Boolean = true,
     ): BackupRestoreOutcome {
         val normalized = try {
             validateAndNormalize(data)
@@ -357,11 +347,7 @@ object BackupManager {
             val manualBlockCount = normalized.blocks.keywords.size +
                 normalized.blocks.authors.size +
                 normalized.blocks.albums.size
-            if (queuedDiskWrite) {
-                BackupRestoreOutcome.Queued(appliedCount, manualBlockCount)
-            } else {
-                BackupRestoreOutcome.Applied(appliedCount, manualBlockCount)
-            }
+            BackupRestoreOutcome.Queued(appliedCount, manualBlockCount)
         } catch (t: Throwable) {
             BackupRestoreOutcome.Failed(
                 reason = t.message ?: "未知錯誤",
@@ -370,24 +356,4 @@ object BackupManager {
         }
     }
 
-    /**
-     * 把備份寫回各個 store，並同步它們的 StateFlow。
-     * 返回成功套用的條目數（歷史 + 進度 + 書籤），僅用於提示。
-     */
-    fun apply(
-        data: BackupData,
-        history: ReadingHistory,
-        filter: ContentFilter,
-        stats: ReadingStats,
-        search: SearchHistory,
-        reader: ReaderPrefs,
-    ): Int {
-        val normalized = validateAndNormalize(data)
-        history.restore(normalized.history)
-        filter.restore(normalized.blocks)
-        stats.restore(normalized.stats)
-        search.restore(normalized.searchHistory)
-        reader.restoreProgress(normalized.progress, normalized.bookmarks)
-        return normalized.history.size + normalized.progress.size + normalized.bookmarks.size
-    }
 }

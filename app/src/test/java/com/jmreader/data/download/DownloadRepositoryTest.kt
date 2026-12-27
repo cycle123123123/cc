@@ -123,10 +123,7 @@ class DownloadRepositoryTest {
             comicRead = ::comic,
             downloadBytes = { byteArrayOf() },
             ioDispatcher = StandardTestDispatcher(testScheduler),
-            listRootEntries = {
-                scans.incrementAndGet()
-                tmp.root.listFiles() ?: emptyArray()
-            },
+            listRootEntries = { countScan(scans) },
         )
         runCurrent()
 
@@ -181,10 +178,7 @@ class DownloadRepositoryTest {
             comicRead = ::comic,
             downloadBytes = { byteArrayOf() },
             ioDispatcher = StandardTestDispatcher(testScheduler),
-            listRootEntries = {
-                scans.incrementAndGet()
-                tmp.root.listFiles() ?: emptyArray()
-            },
+            listRootEntries = { countScan(scans) },
         )
 
         val emissions = mutableListOf<DownloadState>()
@@ -246,10 +240,7 @@ class DownloadRepositoryTest {
             comicRead = ::comic,
             downloadBytes = { byteArrayOf() },
             ioDispatcher = StandardTestDispatcher(testScheduler),
-            listRootEntries = {
-                scans.incrementAndGet()
-                tmp.root.listFiles() ?: emptyArray()
-            },
+            listRootEntries = { countScan(scans) },
             afterInitialScan = { gate.await() },
         )
 
@@ -318,10 +309,7 @@ class DownloadRepositoryTest {
             comicRead = ::comic,
             downloadBytes = { url -> suspendCoroutine { requests[url] = it } },
             ioDispatcher = StandardTestDispatcher(testScheduler),
-            listRootEntries = {
-                scans.incrementAndGet()
-                tmp.root.listFiles() ?: emptyArray()
-            },
+            listRootEntries = { countScan(scans) },
             afterInitialScan = { gate.await() },
         )
 
@@ -379,10 +367,7 @@ class DownloadRepositoryTest {
             comicRead = ::comic,
             downloadBytes = { byteArrayOf() },
             ioDispatcher = StandardTestDispatcher(testScheduler),
-            listRootEntries = {
-                scans.incrementAndGet()
-                tmp.root.listFiles() ?: emptyArray()
-            },
+            listRootEntries = { countScan(scans) },
         )
 
         val page = repo.pageFile(7, 1)
@@ -492,10 +477,7 @@ class DownloadRepositoryTest {
             comicRead = ::comic,
             downloadBytes = { byteArrayOf(7) },
             ioDispatcher = StandardTestDispatcher(testScheduler),
-            listRootEntries = {
-                scans.incrementAndGet()
-                tmp.root.listFiles() ?: emptyArray()
-            },
+            listRootEntries = { countScan(scans) },
             afterInitialScan = { gate.await() },
         )
 
@@ -681,10 +663,7 @@ class DownloadRepositoryTest {
             comicRead = ::comic,
             downloadBytes = { byteArrayOf() },
             ioDispatcher = StandardTestDispatcher(testScheduler),
-            listRootEntries = {
-                scans.incrementAndGet()
-                tmp.root.listFiles() ?: emptyArray()
-            },
+            listRootEntries = { countScan(scans) },
             deleteDir = { dir -> dir.name != "1" && dir.deleteRecursively() },
         )
 
@@ -714,10 +693,7 @@ class DownloadRepositoryTest {
             comicRead = ::comic,
             downloadBytes = { url -> suspendCoroutine { requests[url] = it } },
             ioDispatcher = StandardTestDispatcher(testScheduler),
-            listRootEntries = {
-                scans.incrementAndGet()
-                tmp.root.listFiles() ?: emptyArray()
-            },
+            listRootEntries = { countScan(scans) },
             deleteDir = { dir -> dir.name == "2" && dir.deleteRecursively() },
         )
 
@@ -786,10 +762,7 @@ class DownloadRepositoryTest {
             comicRead = ::comic,
             downloadBytes = { byteArrayOf() },
             ioDispatcher = StandardTestDispatcher(testScheduler),
-            listRootEntries = {
-                scans.incrementAndGet()
-                tmp.root.listFiles() ?: emptyArray()
-            },
+            listRootEntries = { countScan(scans) },
             deleteDir = { true },
         )
 
@@ -820,10 +793,7 @@ class DownloadRepositoryTest {
             comicRead = ::comic,
             downloadBytes = { byteArrayOf() },
             ioDispatcher = StandardTestDispatcher(testScheduler),
-            listRootEntries = {
-                scans.incrementAndGet()
-                tmp.root.listFiles() ?: emptyArray()
-            },
+            listRootEntries = { countScan(scans) },
             deleteDir = { dir ->
                 File(dir, "meta.json").delete()
                 false
@@ -847,10 +817,7 @@ class DownloadRepositoryTest {
             comicRead = ::comic,
             downloadBytes = { url -> suspendCoroutine { requests[url] = it } },
             ioDispatcher = StandardTestDispatcher(testScheduler),
-            listRootEntries = {
-                scans.incrementAndGet()
-                tmp.root.listFiles() ?: emptyArray()
-            },
+            listRootEntries = { countScan(scans) },
             deleteDir = { throw SecurityException("denied") },
         )
 
@@ -1943,6 +1910,11 @@ class DownloadRepositoryTest {
 
     private fun readMetaFile(cid: Long): DownloadTask =
         json.decodeFromString(DownloadTask.serializer(), File(tmp.root, "$cid/meta.json").readText())
+
+    private fun countScan(scans: AtomicInteger): Array<File> {
+        scans.incrementAndGet()
+        return tmp.root.listFiles() ?: emptyArray()
+    }
 
     private fun comic(cid: Long) = ComicRead(
         id = cid,

@@ -227,13 +227,7 @@ internal fun LibraryContent(
             }
 
             if (tab == 2) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    LocalHistoryHeader(
-                        count = localHistory.size,
-                        onClear = { showClearHistory = true },
-                    )
-                }
-                localHistoryEntries(repo, localHistory, onOpen)
+                localHistoryEntries(repo, localHistory, onOpen) { showClearHistory = true }
             } else {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     LazyRow(

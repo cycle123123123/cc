@@ -67,7 +67,11 @@ internal fun LazyGridScope.localHistoryEntries(
     repo: JmRepository,
     history: List<LastRead>,
     onOpen: (Long) -> Unit,
+    onClear: () -> Unit,
 ) {
+    item(span = { GridItemSpan(maxLineSpan) }) {
+        LocalHistoryHeader(count = history.size, onClear = onClear)
+    }
     if (history.isEmpty()) {
         item(span = { GridItemSpan(maxLineSpan) }) {
             Box(

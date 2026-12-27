@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -53,13 +52,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 import com.jmreader.core.runCatchingCancellable
+import com.jmreader.ui.components.TagGroupCard
 import com.jmreader.data.JmRepository
-import com.jmreader.data.local.ContentFilter
-import com.jmreader.data.model.AlbumBrief
 import com.jmreader.ui.common.LocalAppContainer
-import com.jmreader.ui.common.PageResult
-import com.jmreader.ui.common.PagedList
-import com.jmreader.ui.components.AlbumGrid
 import com.jmreader.ui.components.CategoryChips
 import com.jmreader.ui.components.ErrorState
 import com.jmreader.ui.components.SortChips
@@ -86,7 +81,6 @@ fun SearchScreen(
     val container = LocalAppContainer.current
     val searchHistory = container.searchHistory
     val recent by searchHistory.keywords.collectAsState()
-    val blockRules by container.contentFilter.rules.collectAsState()
 
     // 剪贴板车号：只在进入页面时读一次，识别到才提示，不打扰
     val context = LocalContext.current
@@ -103,18 +97,8 @@ fun SearchScreen(
         if (id != null && id != parseJmId(state.query)) clipboardId = id
     }
 
-    // The overlay owns the active pager, so returning from detail keeps its results and scroll position.
-    // This empty pager is only used before the first submitted search.
-    val emptyPaged = remember(state) {
-        PagedList<AlbumBrief>(keyOf = { it.id }) { PageResult(emptyList(), 0) }
-    }
-    val paged = state.paged ?: emptyPaged
+    val paged = rememberAlbumQueryPager(state)
     val albums = paged.items
-
-    // 屏蔽过滤由 AlbumGrid 内部完成，这里只算计数，文案与数字语义保持不变。
-    val hiddenCount = remember(albums, blockRules) {
-        albums.count { ContentFilter.matches(it, blockRules) }
-    }
 
     fun draftParameters() = SearchParameters(
         query = state.query.trim(),
@@ -127,23 +111,7 @@ fun SearchScreen(
 
         // Ignore only a duplicate submission. A changed query or filter gets a new pager even while
         // the old request is running, so the old response cannot append into the new result set.
-        val activePager = state.paged
-        if (activePager?.loading == true && state.submittedSearch?.parameters == parameters) return
-
-        val nextPager = pagedListForSearch(
-            parameters = parameters,
-            keyOf = { it.id },
-        ) { submitted, page ->
-            val result = repo.search(
-                query = submitted.query,
-                page = page,
-                category = submitted.category,
-                order = submitted.order,
-            )
-            PageResult(items = result.content, total = result.total)
-        }
-        val submission = state.beginSearch(parameters, nextPager)
-        if (nextPager.refresh() && state.isCurrentSearch(submission)) {
+        if (state.refreshSearch(repo, parameters)) {
             state.searched = true
             searchHistory.add(parameters.query)
         }
@@ -366,41 +334,9 @@ fun SearchScreen(
 
                     state.hotBlocks.forEach { block ->
                         if (block.content.isNotEmpty()) {
-                            val shape = RoundedCornerShape(14.dp)
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(shape)
-                                    .background(IosCardWhite)
-                                    .border(0.5.dp, IosHairline, shape)
-                                    .padding(14.dp),
-                            ) {
-                                Text(
-                                    text = block.title,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = IosLabelPrimary,
-                                )
-                                FlowRow(
-                                    modifier = Modifier.padding(top = 10.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    block.content.take(12).forEach { tag ->
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(IosGroupedBg)
-                                                .clickable {
-                                                    state.query = tag
-                                                    scope.launch { submitDraftSearch() }
-                                                }
-                                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                                        ) {
-                                            Text(tag, fontSize = 13.sp, color = IosBlue, fontWeight = FontWeight.Medium)
-                                        }
-                                    }
-                                }
+                            TagGroupCard(block.title, block.content.take(12), IosBlue) { tag ->
+                                state.query = tag
+                                scope.launch { submitDraftSearch() }
                             }
                         }
                     }
@@ -420,34 +356,7 @@ fun SearchScreen(
                     modifier = Modifier.align(Alignment.Center),
                 )
 
-                else -> AlbumGrid(
-                    repo = repo,
-                    albums = albums,
-                    onOpen = onOpen,
-                    modifier = Modifier.fillMaxSize(),
-                    state = state.gridState,
-                    loading = paged.loading,
-                    error = paged.error,
-                    hasMore = paged.hasMore,
-                    onLoadMore = {
-                        scope.launch {
-                            if (state.paged === paged) paged.loadMore()
-                        }
-                    },
-                    header = {
-                        item(span = { GridItemSpan(maxLineSpan) }) {
-                            Text(
-                                text = if (hiddenCount > 0) {
-                                    "共 ${paged.total} 個結果 · 已屏蔽 $hiddenCount 項"
-                                } else {
-                                    "共 ${paged.total} 個結果"
-                                },
-                                fontSize = 12.sp,
-                                color = IosLabelSecondary,
-                            )
-                        }
-                    },
-                )
+                else -> AlbumQueryResults(repo, state, paged, onOpen, "共 ${paged.total} 個結果")
             }
         }
     }

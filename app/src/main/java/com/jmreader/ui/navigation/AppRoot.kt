@@ -22,7 +22,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -65,6 +68,17 @@ import com.jmreader.ui.search.SearchScreen
 import kotlinx.coroutines.launch
 @Composable
 fun AppRoot(repo: JmRepository) {
+    val clicks = remember { CoverClicks() }
+    CompositionLocalProvider(LocalCoverClicks provides clicks) {
+        AppNavigation(repo, clicks)
+    }
+}
+
+private data class NavFrame(val screen: Screen?, val depth: Int)
+
+@Composable
+private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
+    var movingDetail by remember { mutableStateOf<Screen.Detail?>(null) }
     var tab by remember { mutableStateOf(RootTab.HOME) }
     val overlays = remember { mutableStateListOf<Screen>() }
     val homeState = remember { HomeState() }
@@ -115,11 +129,14 @@ fun AppRoot(repo: JmRepository) {
     }
 
     fun push(screen: Screen) {
+        movingDetail = screen as? Screen.Detail
         overlays.add(screen)
     }
 
     fun pop() {
-        if (overlays.isNotEmpty()) overlays.removeAt(overlays.lastIndex)
+        if (overlays.isNotEmpty()) {
+            movingDetail = overlays.removeAt(overlays.lastIndex) as? Screen.Detail
+        }
     }
 
     BackHandler(enabled = overlays.isNotEmpty() || tab != RootTab.HOME) {
@@ -148,7 +165,7 @@ fun AppRoot(repo: JmRepository) {
                         RootTab.HOME -> HomeScreen(
                             repo = repo,
                             state = homeState,
-                            onOpen = { push(Screen.Detail(it)) },
+                            onOpen = { push(Screen.Detail(it, clicks.origin)) },
                             onContinue = { item -> push(Screen.Reader(item.albumId, item.cid, item.title)) },
                             onSearch = { push(Screen.Search()) },
                         )
@@ -156,7 +173,7 @@ fun AppRoot(repo: JmRepository) {
                         RootTab.DISCOVER -> DiscoverScreen(
                             repo = repo,
                             state = discoverState,
-                            onOpen = { push(Screen.Detail(it)) },
+                            onOpen = { push(Screen.Detail(it, clicks.origin)) },
                             onSearchTag = { push(Screen.Search(it)) },
                         )
 
@@ -165,7 +182,7 @@ fun AppRoot(repo: JmRepository) {
                             state = libraryState,
                             onStats = { push(Screen.Stats) },
                             onDiagnostics = { push(Screen.Diagnostics) },
-                            onOpen = { push(Screen.Detail(it)) },
+                            onOpen = { push(Screen.Detail(it, clicks.origin)) },
                             onDownloads = { push(Screen.Downloads) },
                             onBlocks = { push(Screen.Blocks) },
                             onCheckUpdate = { checkUpdate(true) },
@@ -186,7 +203,6 @@ fun AppRoot(repo: JmRepository) {
             )
         }
     }
-    var prevDepth by remember { mutableIntStateOf(0) }
     val currentOverlay = overlays.lastOrNull()
     val currentDepth = overlays.size
     val activity = LocalContext.current as? Activity
@@ -206,20 +222,36 @@ fun AppRoot(repo: JmRepository) {
     }
 
     AnimatedContent(
-        targetState = currentOverlay,
+        targetState = NavFrame(currentOverlay, currentDepth),
+        modifier = Modifier.fillMaxSize(),
         transitionSpec = {
-            if (currentDepth >= prevDepth && targetState != null) {
-                (slideInHorizontally(spring(dampingRatio = 0.88f, stiffness = 420f)) { it / 4 } +
-                    fadeIn(tween(180))) togetherWith
-                    (slideOutHorizontally(tween(180)) { -it / 10 } + fadeOut(tween(150)))
-            } else {
-                (slideInHorizontally(tween(180)) { -it / 10 } + fadeIn(tween(150))) togetherWith
-                    (slideOutHorizontally(spring(dampingRatio = 0.88f, stiffness = 420f)) { it / 3 } +
-                        fadeOut(tween(160)))
+            val forward = targetState.depth > initialState.depth
+            val detail = (if (forward) targetState else initialState).screen as? Screen.Detail
+            val change = when {
+                initialState.depth == targetState.depth ->
+                    fadeIn(tween(160)) togetherWith fadeOut(tween(140))
+                detail?.origin != null -> {
+                    val settle = spring<Float>(dampingRatio = 0.92f, stiffness = 400f)
+                    if (forward) {
+                        fadeIn(tween(140)) togetherWith
+                            (scaleOut(settle, targetScale = 0.965f) + fadeOut(tween(210)))
+                    } else {
+                        (scaleIn(settle, initialScale = 0.965f) + fadeIn(tween(200))) togetherWith
+                            fadeOut(tween(190, delayMillis = 70))
+                    }
+                }
+                forward ->
+                    (slideInHorizontally(spring(0.94f, 390f)) { it } + fadeIn(tween(110))) togetherWith
+                        (slideOutHorizontally(tween(290)) { -it / 5 } + fadeOut(tween(260)))
+                else ->
+                    (slideInHorizontally(tween(280)) { -it / 5 } + fadeIn(tween(180))) togetherWith
+                        (slideOutHorizontally(tween(290)) { it } + fadeOut(tween(130, 160)))
             }
+            change.apply { targetContentZIndex = targetState.depth.toFloat() }
         },
         label = "overlayNav",
-    ) { current ->
+    ) { frame ->
+        val current = frame.screen
         if (current == null) {
             Spacer(Modifier)
         } else {
@@ -230,7 +262,7 @@ fun AppRoot(repo: JmRepository) {
                         repo = repo,
                         state = current.state,
                         onBack = { pop() },
-                        onOpen = { push(Screen.Detail(it)) },
+                        onOpen = { push(Screen.Detail(it, clicks.origin)) },
                         initialQuery = current.query,
                     )
 
@@ -239,18 +271,30 @@ fun AppRoot(repo: JmRepository) {
                         authorName = current.name,
                         state = current.state,
                         onBack = { pop() },
-                        onOpen = { push(Screen.Detail(it)) },
+                        onOpen = { push(Screen.Detail(it, clicks.origin)) },
                     )
 
-                    is Screen.Detail -> DetailScreen(
-                        repo = repo,
-                        albumId = current.id,
-                        onBack = { pop() },
-                        onRead = { cid, title -> push(Screen.Reader(current.id, cid, title)) },
-                        onOpenAuthor = { name -> push(Screen.AuthorWorks(name)) },
-                        onSearchTag = { tag -> push(Screen.Search(tag)) },
-                        onOpenAlbum = { id -> push(Screen.Detail(id)) },
-                    )
+                    is Screen.Detail -> {
+                        val origin = current.origin
+                        val flight = if (origin != null && movingDetail === current) {
+                            val progress = transition.animateFloat(
+                                transitionSpec = { tween(310, easing = CoverEasing) },
+                                label = "coverFlight",
+                            ) { if (it == EnterExitState.Visible) 1f else 0f }
+                            CoverFlight(origin, progress)
+                        } else null
+                        CompositionLocalProvider(LocalCoverFlight provides flight) {
+                            DetailScreen(
+                                repo = repo,
+                                albumId = current.id,
+                                onBack = { pop() },
+                                onRead = { cid, title -> push(Screen.Reader(current.id, cid, title)) },
+                                onOpenAuthor = { name -> push(Screen.AuthorWorks(name)) },
+                                onSearchTag = { tag -> push(Screen.Search(tag)) },
+                                onOpenAlbum = { id -> push(Screen.Detail(id, clicks.origin)) },
+                            )
+                        }
+                    }
 
                     is Screen.Reader -> key(current.cid) {
                         val isCurrent = current === currentOverlay
@@ -296,7 +340,6 @@ fun AppRoot(repo: JmRepository) {
             }
         }
     }
-    SideEffect { prevDepth = currentDepth }
 
     update?.let { info ->
         UpdateDialog(

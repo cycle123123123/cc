@@ -1,6 +1,13 @@
 package com.jmreader.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.layout.layout
+import kotlin.math.roundToInt
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -59,8 +66,8 @@ fun IosFilterPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val bg = if (selected) IosBlue else IosCardWhite
-    val fg = if (selected) Color.White else IosLabelPrimary
+    val bg by animateColorAsState(if (selected) IosBlue else IosCardWhite, tween(170), label = "pillFill")
+    val fg by animateColorAsState(if (selected) Color.White else IosLabelPrimary, tween(170), label = "pillText")
     Box(
         modifier = modifier
             .clip(CircleShape)
@@ -94,41 +101,54 @@ fun IosSegmentedControl(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
+    val position = animateFloatAsState(
+        selectedIndex.toFloat(),
+        spring(dampingRatio = 0.82f, stiffness = 480f),
+        label = "segmentPosition",
+    )
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(IosSearchBg)
             .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        items.forEachIndexed { index, title ->
-            val selected = index == selectedIndex
+        if (selectedIndex in items.indices) {
             Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .then(
-                        if (selected) {
-                            Modifier
-                                .shadow(1.5.dp, RoundedCornerShape(8.dp))
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(IosRaised)
-                        } else {
-                            Modifier.clip(RoundedCornerShape(8.dp))
-                        },
+                Modifier.matchParentSize()
+                    .layout { measurable, constraints ->
+                        val gap = 3.dp.roundToPx()
+                        val step = (constraints.maxWidth + gap).toFloat() / items.size
+                        val width = (step.roundToInt() - gap).coerceAtLeast(0)
+                        val thumb = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
+                        layout(constraints.maxWidth, constraints.maxHeight) {
+                            thumb.placeRelative((position.value * step).roundToInt(), 0)
+                        }
+                    }
+                    .shadow(1.5.dp, RoundedCornerShape(8.dp))
+                    .background(IosRaised, RoundedCornerShape(8.dp)),
+            )
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            items.forEachIndexed { index, title ->
+                val selected = index == selectedIndex
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onSelect(index) }
+                        .padding(vertical = 6.dp, horizontal = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = title,
+                        fontSize = 13.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (selected) IosLabelPrimary else IosLabelSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    .clickable { onSelect(index) }
-                    .padding(vertical = 6.dp, horizontal = 4.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = title,
-                    fontSize = 13.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (selected) IosLabelPrimary else IosLabelSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                }
             }
         }
     }
