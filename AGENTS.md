@@ -1,10 +1,39 @@
 # AGENTS.md
 
-## 工作区
-- Android 项目在 `jmapp/`（**git 仓库根**）。工作区根目录其余内容（`comics/`、`tools/mtui/`、`deploy/`、`mockups/`、大量 `*.json/*.png`）与 App 无关，不要动。
-- 文档：`jmapp/docs/API.md`（协议）、`docs/DECISIONS.md`（设计决策）、`docs/ARCHITECTURE.md`（分层，最新）。`jmapp/README.md` 是早期版本，内容已过时。
+## 工作区与文档索引
+
+- Android 项目位于 `jmapp/`（**git 仓库根**）。上层目录的 `comics/`、`jdapp/`、`shots/` 与本 App 无关，不要改动。
+- 5 份核心维护文档：
+  - `README.md` — 项目用途、技术栈、运行/构建/发版方式
+  - `AGENTS.md` — AI 开发规范、禁止改动项、测试与提交要求（本文件）
+  - `docs/ARCHITECTURE.md` — 模块划分、数据流、缓存层级与可靠性设计
+  - `docs/PROGRESS.md` — 已完成、待处理、已知问题与最近一次验证结果
+  - `CHANGELOG.md` — 各版本更新记录
+- 其他参考：`docs/API.md`（协议细节）、`docs/DECISIONS.md`（设计决策）。
+
+## 禁止改动与安全红线
+
+- 禁止修改 `jmapp/` 仓库以外的目录与文件。
+- 禁止读取、打印或提交敏感凭据：`%USERPROFILE%\.config\jmreader\token.txt`、`keystore.properties`、`keystore/`。
+- 禁止使用 PowerShell 5.1 的 `Get-Content` / `Set-Content` 修改 `.kt` 文件（会把 UTF-8 当 GBK 读并写回乱码）；改源码请用编辑工具或 Python `open(..., encoding='utf-8', newline='\n')`。
+- `.ps1` 脚本必须保持 **UTF-8 带单个 BOM**；改完需用 `powershell -NoProfile -File <script>.ps1` 做语法验证。
+- 禁止向真机 `4cc0527b` 覆盖安装 debug 包或执行 `adb uninstall com.jmreader`（签名不同且会清空本地用户数据）。
+- 禁止 `git push --force`、强制覆盖已发布 tag/Release，或为了通过构建而删除/弱化已有单元测试。
+
+## 多 AI 协作与提交规范（Gemini / GPT 分离）
+
+- **归属分离**：Gemini 与 GPT 的改动**严禁混在同一个 commit 中**。切换 AI 协作或完成一项独立改动后，应先单独提交各自的文件，方便按归属审查和独立回滚。
+- **提交信息格式**：
+  - Gemini 提交：`<type>(<scope>): <简明描述> [gemini]`
+  - GPT 提交：`<type>(<scope>): <简明描述> [gpt]`
+  - 例：`docs: standardize project docs and multi-AI commit workflow [gemini]`、`fix(ui): refine fullscreen viewer close transform and active tab gating [gpt]`
+- **提交前检查**：
+  1. `git status --short` 确认只包含本次目标文件，无临时文件/APK/截图残留。
+  2. 跑通 `gradle :app:testDebugUnitTest`（若出现明显与改动无关的 `Unresolved reference`，优先执行 `gradle :app:clean :app:testDebugUnitTest` 排除陈旧 Kotlin 增量缓存）。
+  3. 每次功能/修复完成后同步更新 `docs/PROGRESS.md`；每次发版前更新 `CHANGELOG.md` 与 `app/build.gradle.kts`。
 
 ## 构建与测试
+
 ```powershell
 $env:JAVA_HOME='C:\Android\jdk-17'; $env:ANDROID_HOME='C:\Android\Sdk'
 $env:PATH="C:\Android\jdk-17\bin;C:\Android\gradle-8.9\bin;$env:ANDROID_HOME\platform-tools;$env:PATH"
@@ -12,44 +41,35 @@ cd D:\work\javdb\jmapp
 
 gradle :app:assembleDebug
 gradle :app:testDebugUnitTest
-gradle :app:testDebugUnitTest --tests "com.jmreader.data.ContentFilterTest"
-gradle :app:assembleRelease   # R8 开启；产物 app/build/outputs/apk/release/app-release.apk（~1.7MB）
+gradle :app:testDebugUnitTest --tests "com.jmreader.ui.detail.FullscreenViewerMotionTest"
+gradle :app:assembleRelease   # R8 开启；产物 app/build/outputs/apk/release/app-release.apk（~2.0 MB）
 ```
-- 本机用系统 `gradle`（8.9）比 `gradlew.bat` 快；wrapper 指向腾讯镜像。
-- 包名 `com.jmreader`，minSdk 24 / targetSdk 35。
+
+- 本机用系统 `gradle`（8.9）比 `gradlew.bat` 快；包名 `com.jmreader`，`minSdk 24` / `targetSdk 35`。
+- 单元测试规模：48 个测试套件 / 378 个 JVM 用例（以 `app/build/test-results/testDebugUnitTest/TEST-*.xml` 为准）。
 
 ## 安装与调试
-- 真机 `4cc0527b`（USB 经常掉线），模拟器 `emulator-5554`（AVD `jmtest`）。
-- debug 与 release 签名不同：覆盖安装 release 会 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`，必须先 `adb uninstall com.jmreader`（会丢本地数据）。
-- 这台机器上 `uiautomator dump` 常出现坐标偏移或返回陈旧内容；需要精确点击时以 `screencap` 截图定位，或连续两次 dump 对比。
 
-## 编码坑（会毁文件）
-- PowerShell 5.1 用 `Get-Content`/`Set-Content` 改 `.kt` 会把 UTF-8 当 GBK 读，写回就是乱码/语法错误。改源码用 edit 工具，或 python `open(..., encoding='utf-8', newline='\n')`。
-- `.ps1` 必须 **UTF-8 带 BOM**，且只能有一个 BOM（重复 BOM 会让 `param` 解析失败）。改完用 `powershell -NoProfile -File xxx.ps1` 验证一次。
+- 真机：`4cc0527b`（当前安装 release 签名包，USB 偶发断开；更新时只能 `adb -s 4cc0527b install -r app-release.apk`）。
+- 模拟器：`emulator-5572`（AVD `jm-motion-qa`，用于动效与 UI 调试）。如模拟器无外网，可在宿主机执行：
+  ```powershell
+  adb -s emulator-5572 reverse tcp:7897 tcp:7897
+  adb -s emulator-5572 shell "settings put global http_proxy 127.0.0.1:7897"
+  ```
+  （模拟器重启后需重新执行 `adb reverse`。）
+- `uiautomator dump` 偶有坐标偏移或陈旧内容；精确定位建议结合 `screencap` 或连续两次 dump 对比。
 
 ## 发版（GitHub）
-- 先改 `app/build.gradle.kts` 的 `versionCode`/`versionName`，再跑 `tools/release.ps1`（构建 → push → tag → 建 Release → 上传 `jmreader.apk`）。
-- token 在 `%USERPROFILE%\.config\jmreader\token.txt`，**不在仓库**。仓库：`cycle123123123/cc`。
-- 脚本会检测系统代理是否可用：可用走代理，不可用直连。`github.com` 直连常被 reset，`api.github.com` 通常可用。
-- 若 git push 失败只能走 API 建 release，tag 会打在旧提交上；之后要 `git tag -f vX.Y.Z <sha>` + `git push -f origin vX.Y.Z`。
-- 固定下载地址：`https://github.com/cycle123123123/cc/releases/latest/download/jmreader.apk`
-- App 内 `UpdateChecker` 每 15 分钟检查 release；有 root 时 `su -c pm install -r` 静默安装，失败回退系统安装器。
 
-## 架构要点
-- `core/` 基本纯 JVM（签名、AES、分条算法、可取消请求、`AtomicFile` 原子写）；例外是 `ImageDescrambler` 用到 `android.graphics.Bitmap/Canvas`。`data/` 拆成 `JmRepository`（线路/会话/缓存/业务）、`JmHttp`（签名+信封解密）、`PageLoader`（取页/解码/还原）、`PageCache`（磁盘 200MB）、`PageStore`（位图 48MB）、`ContentFilter`、`UpdateChecker`。
-- 下载的页文件与 `meta.json` 都走 `core/AtomicFile`（写 `.tmp` 再 rename），进程被杀不会留下「半截文件被当成已完成」；启动时清理残留 `.tmp`。
-- `ui/AppRoot`：3 个底部 tab + overlay 栈，**只渲染栈顶**；`SearchState` / `AuthorWorksState` 挂在 `Screen` 实例上，`HomeState` / `DiscoverState` / `LibraryState` 挂在 `AppRoot` 上，切 tab 复用列表、筛选与滚动位置。没有 ViewModel。
-- 切回 tab 是否重拉由 `ui/common/RefreshPolicy` 决定：列表 10 分钟、收藏/历史 5 分钟；过期时静默刷新（旧列表继续显示），未过期一个请求都不发。
-- 主题在 `ui/theme/Theme.kt`：浅/深两套 iOS 调色板，支持「跟隨系統 / 淺色 / 深色」（我的 → 深色模式，切换后 `recreate()`）。颜色常量（`IosCardWhite` 等）是读 `JmPalette` 的 getter，页面代码不需要判断深浅；阅读器自带黑底，不依赖主题。
-- 大屏文件已按职责拆分：`detail/`（Screen/Header/Chapters/Comments/Preview/State + `ResumeResolver`）、`reader/`（Screen/Bars/Pages/SettingsDialog + `ReaderSessionState`/`ReaderChaptersState`/`ReaderGeometry`）、`discover/`（Screen + 四个 tab）、`library/`（Screen/Content/LoginForm/SettingsGroup/LocalHistory）。新增 UI 尽量放对应目录里的子文件。
+- 仓库：`cycle123123123/cc`；固定下载地址：`https://github.com/cycle123123123/cc/releases/latest/download/jmreader.apk`。
+- 步骤：更新 `app/build.gradle.kts`（`versionCode` / `versionName`）与 `CHANGELOG.md` → 提交并保持工作区干净 → 运行 `tools/release.ps1 -Notes "..."`（构建 → 校验 → 推 `origin HEAD:main` → 打 tag → 建 Draft Release → 上传并核验 `jmreader.apk` → 发布）。
+- 本地 `.git/config` 不要覆盖全局代理；若推送报偶发 TLS EOF 可直接重试一次。
+- App 内 `UpdateChecker` 每 15 分钟检查 release；有 root 时优先 `su -c pm install -r` 静默安装，失败回退系统安装器。
 
-## 协议易错点（细节见 docs/API.md）
-- 请求头 `Token=md5(ts+"185Hcomic3PAPP7R")`、`Tokenparam="{ts},2.1.14"`；响应 AES-ECB，key 依次尝试两个 secret。
-- 搜索分类用 `c=<slug>`（`category` 会被忽略）；排序用 `o=mv|tf`（`o=mp` 服务端 500）；`order=` 无效。
-- 周榜期数用 `id`（不是 `category`）；`hanman` 与 `manga` 返回相同内容且标题为空；没有日榜/月榜接口。
-- `total_views` 只在 `/album` 返回，列表接口没有——卡片可见时按需补（并发 2）。
-- 图片为纵向分条乱序，条数由 `md5(aid+文件名)` 末位决定；列表接口不含该字段，阅读时来自 `comic_read`。
+## 架构与协议速查
 
-## 测试现状
-- 102 个 JVM 用例：crypto、分条算法、目录解析、屏蔽匹配、页缓存、`PagedList`、`TtlCache`、版本比较、备份编解码、`AtomicFile`、阅读器页码/缩放、续读定位。UI 与仓库层其它部分无自动化测试。
-- 改数据解析/工具类后至少跑 `:app:testDebugUnitTest`；改 UI 后建议装到模拟器截一张图确认。
+- **分层**：`app/`（单 Activity + `AppContainer`）→ `core/`（纯 JVM + `ImageDescrambler`）→ `data/`（`JmRepository` 门面、`net/`、`page/`、`local/`、`download/`、`update/`、`model/`）→ `ui/`（每屏独立子目录）。没有 ViewModel 和 DI 框架。
+- **状态与刷新**：`HomeState` / `DiscoverState` / `LibraryState` 挂在 `AppRoot` 保活；`RootTab` 通过 `isSelected` / `isActive` 门控仅活跃 tab 触发刷新；列表切回按 `RefreshPolicy` TTL 静默刷新。
+- **动效**：全局 edge-to-edge（`MainActivity` + `Theme.kt`）；阅读器用 `statusBarsIgnoringVisibility` / `navigationBarsIgnoringVisibility` 防跳动；全屏看图统一走 `FullscreenViewerMotion` 共享边界展开/收回。
+- **协议（`v2.1.15`）**：集中定义在 `core/JmConfig.kt`；`Token=md5(ts+"185Hcomic3PAPP7R")`、`Tokenparam="{ts},2.1.15"`；响应 AES-ECB 解密；`IMAGE_SHARDS` 当前包含 9 个可用图源域名（`IMAGE_SHARD_AUTO = 0`、`IMAGE_SHARD_BEST = -1`）。
+- **易错点**：搜索分类用 `c=<slug>`、排序用 `o=mv|tf`（`o=mp` 服务端 500）；周榜期数用 `id`；`total_views` 仅 `/album` 返回；图片分条乱序需客户端按 `md5(aid+文件名)` 还原。
