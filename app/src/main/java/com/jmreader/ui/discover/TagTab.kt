@@ -24,11 +24,12 @@ import com.jmreader.ui.navigation.BottomBarMetrics
 import com.jmreader.ui.theme.IosBlue
 import com.jmreader.ui.theme.IosLabelPrimary
 @Composable
-internal fun TagTab(repo: JmRepository, state: TagState, onSearchTag: (String) -> Unit) {
+internal fun TagTab(repo: JmRepository, state: TagState, onSearchTag: (String) -> Unit, isActive: Boolean) {
     var blocks by state.blocks
     var loading by state.loading
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isActive) {
+        if (!isActive) return@LaunchedEffect
         val stale = RefreshPolicy.isStale(
             state.loadedAt,
             System.currentTimeMillis(),
@@ -39,12 +40,14 @@ internal fun TagTab(repo: JmRepository, state: TagState, onSearchTag: (String) -
             return@LaunchedEffect
         }
         loading = blocks.isEmpty()
-        runCatchingCancellable { repo.categories() }
-            .onSuccess {
+        try {
+            runCatchingCancellable { repo.categories() }.onSuccess {
                 blocks = it.blocks
                 state.loadedAt = System.currentTimeMillis()
             }
-        loading = false
+        } finally {
+            loading = false
+        }
     }
 
     if (loading) {

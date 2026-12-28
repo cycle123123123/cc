@@ -6,7 +6,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -53,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -60,8 +60,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.unit.IntSize
 import android.graphics.drawable.BitmapDrawable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -646,25 +644,8 @@ private fun CoverViewerDialog(
     val scope = rememberCoroutineScope()
     var bitmap by remember(coverUrl) { mutableStateOf<Bitmap?>(null) }
     var failed by remember(coverUrl) { mutableStateOf(false) }
-    var containerSize by remember { mutableStateOf(IntSize.Zero) }
-    val progress = remember { Animatable(0f) }
-    var closing by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) {
-        progress.animateTo(1f, tween(VIEWER_OPEN_MS, easing = ViewerOpenEasing))
-    }
-
-    fun requestDismiss() {
-        if (closing) return
-        closing = true
-        scope.launch {
-            try {
-                progress.animateTo(0f, tween(VIEWER_CLOSE_MS, easing = ViewerCloseEasing))
-            } finally {
-                onDismiss()
-            }
-        }
-    }
+    val motion = rememberViewerMotion(onDismiss)
+    fun requestDismiss() = motion.dismiss()
 
     LaunchedEffect(coverUrl) {
         failed = false
@@ -694,20 +675,17 @@ private fun CoverViewerDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         ConfigureEdgeToEdgeDialogWindow()
-        val p = progress.value
         val activeBitmap = bitmap ?: placeholderBitmap
         Box(
             Modifier
                 .fillMaxSize()
-                .onSizeChanged { containerSize = it }
-                .background(Color.Black.copy(alpha = p)),
+                .drawBehind { drawRect(Color.Black.copy(alpha = motion.progress)) },
         ) {
-            if (p < 0.999f) {
+            if (!motion.showingImage) {
                 FlyingViewerImage(
                     bitmap = activeBitmap,
                     origin = originBounds,
-                    container = containerSize,
-                    progress = p,
+                    motion = motion,
                     cornerRadiusDp = 12f,
                 )
             } else if (activeBitmap != null) {
@@ -717,6 +695,7 @@ private fun CoverViewerDialog(
                     onTap = { requestDismiss() },
                     onZoomChanged = {},
                     onLongPress = ::saveCover,
+                    onTransform = { scale, pan -> motion.updateTransform(0, scale, pan) },
                 )
             } else if (failed) {
                 Text(
@@ -737,6 +716,7 @@ private fun CoverViewerDialog(
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .graphicsLayer {
+                        val p = motion.progress
                         alpha = ((p - 0.35f) / 0.65f).coerceIn(0f, 1f)
                         translationY = -(1f - p) * 24f
                     }

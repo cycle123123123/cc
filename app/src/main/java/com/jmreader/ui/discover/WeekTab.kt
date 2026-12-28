@@ -30,6 +30,7 @@ internal fun WeekTab(
     repo: JmRepository,
     state: WeekState,
     onOpen: (Long) -> Unit,
+    isActive: Boolean,
 ) {
     var options by state.options
     var type by state.type
@@ -39,13 +40,14 @@ internal fun WeekTab(
     var error by state.error
     var reloadKey by state.reloadKey
 
-    LaunchedEffect(reloadKey) {
+    LaunchedEffect(isActive, reloadKey) {
+        if (!isActive) return@LaunchedEffect
         state.loadOptionsIfNeeded(fetch = { repo.week() })
     }
 
     // 期数/类型没变、数据也没过期时，切回 tab 不重复请求
-    LaunchedEffect(type, period, reloadKey) {
-        if (period.isBlank()) return@LaunchedEffect
+    LaunchedEffect(isActive, type, period, reloadKey) {
+        if (!isActive || period.isBlank()) return@LaunchedEffect
         val force = state.consumeReload(reloadKey)
         state.loadListIfNeeded(force = force) { query ->
             repo.weekList(query.type, query.period, 1).list

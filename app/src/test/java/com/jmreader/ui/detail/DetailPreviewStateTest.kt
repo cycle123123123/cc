@@ -78,9 +78,14 @@ class DetailPreviewStateTest {
         advanceTimeBy(500)
         runCurrent()
         assertEquals(1, state.thumbs.size)
+        val slots = state.selectedPages
+        assertEquals(PREVIEW_COUNT, slots.size)
+        assertEquals(slots[1], state.thumbs.single().first)
         assertEquals(2, peak)
         advanceUntilIdle()
         assertTrue(state.completed)
+        assertEquals(slots, state.selectedPages)
+        assertEquals(slots, state.thumbs.map { it.first })
         assertEquals(PREVIEW_COUNT, requests)
         assertEquals(1000L, testScheduler.currentTime)
     }

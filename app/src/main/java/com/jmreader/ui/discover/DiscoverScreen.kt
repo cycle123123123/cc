@@ -39,6 +39,7 @@ fun DiscoverScreen(
     state: DiscoverState,
     onOpen: (Long) -> Unit,
     onSearchTag: (String) -> Unit,
+    isSelected: Boolean,
     onBack: (() -> Unit)? = null,
 ) {
     var tab by state.tabIndex
@@ -85,12 +86,13 @@ fun DiscoverScreen(
             animationSpec = tween(150, easing = MotionEaseOut),
             label = "discoverTab",
         ) { current ->
+            val isActive = isSelected && current == tab
             when (current) {
-                0 -> CategoryTab(repo, state.category, onOpen)
-                1 -> TagTab(repo, state.tag, onSearchTag)
-                2 -> WeekTab(repo, state.week, onOpen)
-                4 -> RankingTab(repo, state.ranking, onOpen)
-                else -> RecommendTab(repo, state.recommend, onOpen)
+                0 -> CategoryTab(repo, state.category, onOpen, isActive)
+                1 -> TagTab(repo, state.tag, onSearchTag, isActive)
+                2 -> WeekTab(repo, state.week, onOpen, isActive)
+                4 -> RankingTab(repo, state.ranking, onOpen, isActive)
+                else -> RecommendTab(repo, state.recommend, onOpen, isActive)
             }
         }
     }

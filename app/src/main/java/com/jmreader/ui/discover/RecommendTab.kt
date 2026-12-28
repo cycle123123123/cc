@@ -44,37 +44,37 @@ internal fun RecommendTab(
     repo: JmRepository,
     state: RecommendState,
     onOpen: (Long) -> Unit,
+    isActive: Boolean,
 ) {
     var albums by state.albums
     var loading by state.loading
     var error by state.error
     val scope = rememberCoroutineScope()
 
-    fun load() {
+    suspend fun load() {
+        if (loading) return
         loading = true
         error = null
-        scope.launch {
-            try {
-                runCatchingCancellable { repo.randomRecommend() }
-                    .onSuccess {
-                        albums = it
-                        state.loadedAt = System.currentTimeMillis()
-                    }
-                    .onFailure { error = it.userMessage() }
-            } finally {
-                loading = false
-            }
+        try {
+            runCatchingCancellable { repo.randomRecommend() }
+                .onSuccess {
+                    albums = it
+                    state.loadedAt = System.currentTimeMillis()
+                }
+                .onFailure { error = it.userMessage() }
+        } finally {
+            loading = false
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isActive) {
+        if (!isActive) return@LaunchedEffect
         val stale = RefreshPolicy.isStale(
             state.loadedAt,
             System.currentTimeMillis(),
             RefreshPolicy.ListTtlMs,
         )
         if (albums.isNotEmpty() && !stale) {
-            loading = false
             return@LaunchedEffect
         }
         load()
@@ -96,7 +96,7 @@ internal fun RecommendTab(
                 modifier = Modifier
                     .clip(CircleShape)
                     .background(IosBlueSoft)
-                    .clickable(enabled = !loading) { load() }
+                    .clickable(enabled = !loading) { scope.launch { load() } }
                     .padding(horizontal = 14.dp, vertical = 6.dp),
             ) {
                 Text(
@@ -116,7 +116,7 @@ internal fun RecommendTab(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(error!!, color = MaterialTheme.colorScheme.error)
-                    Button(onClick = { load() }, shape = CircleShape, modifier = Modifier.padding(top = 12.dp)) {
+                    Button(onClick = { scope.launch { load() } }, shape = CircleShape, modifier = Modifier.padding(top = 12.dp)) {
                         Text("重試")
                     }
                 }

@@ -59,6 +59,7 @@ internal fun CategoryTab(
     repo: JmRepository,
     state: CategoryState,
     onOpen: (Long) -> Unit,
+    isActive: Boolean,
 ) {
     var categories by state.categories
     var slug by state.slug
@@ -93,7 +94,8 @@ internal fun CategoryTab(
         state.refreshNow { params, page -> fetchCategoryPage(params, page) }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isActive) {
+        if (!isActive) return@LaunchedEffect
         val stale = RefreshPolicy.isStale(
             state.categoriesAt,
             System.currentTimeMillis(),
@@ -127,8 +129,8 @@ internal fun CategoryTab(
 
     // 只有筛选条件真的变了、首次进入、或数据过期时才请求；
     // 单纯从别的 tab 切回来不重复拉取。
-    LaunchedEffect(slug, subSlug, order) {
-        if (slug.isBlank()) return@LaunchedEffect
+    LaunchedEffect(isActive, slug, subSlug, order) {
+        if (!isActive || slug.isBlank()) return@LaunchedEffect
         if (state.lastSlugForSub != slug) {
             state.lastSlugForSub = slug
             if (subSlug.isNotEmpty()) {

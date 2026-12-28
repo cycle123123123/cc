@@ -173,6 +173,7 @@ internal fun ZoomablePage(
     onTap: (androidx.compose.ui.geometry.Offset) -> Unit,
     onZoomChanged: (Boolean) -> Unit,
     onLongPress: (Bitmap) -> Unit,
+    onTransform: ((Float, Offset) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val animScale = remember(bitmap) { Animatable(1f) }
@@ -233,6 +234,7 @@ internal fun ZoomablePage(
                     scaleY = animScale.value
                     translationX = animOffset.value.x
                     translationY = animOffset.value.y
+                    onTransform?.invoke(animScale.value, animOffset.value)
                 },
         )
     }

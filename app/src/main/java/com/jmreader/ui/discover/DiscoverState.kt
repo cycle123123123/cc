@@ -312,7 +312,7 @@ class WeekState {
 /** 推薦 tab：随机推荐列表。 */
 class RecommendState {
     val albums = mutableStateOf<List<AlbumBrief>>(emptyList())
-    val loading = mutableStateOf(true)
+    val loading = mutableStateOf(false)
     val error = mutableStateOf<String?>(null)
     var loadedAt: Long = 0L
 }

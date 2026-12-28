@@ -56,7 +56,7 @@ internal fun rankingPositions(albums: List<AlbumBrief>): Map<String, Int> = buil
 }
 
 @Composable
-internal fun RankingTab(repo: JmRepository, state: RankingState, onOpen: (Long) -> Unit) {
+internal fun RankingTab(repo: JmRepository, state: RankingState, onOpen: (Long) -> Unit, isActive: Boolean) {
     Column(Modifier.fillMaxSize()) {
         IosSegmentedControl(
             items = RankingPeriod.entries.map { it.label },
@@ -72,7 +72,9 @@ internal fun RankingTab(repo: JmRepository, state: RankingState, onOpen: (Long) 
                 val result = repo.categoryList(params.categoryValue, params.order, page)
                 return PageResult(result.content, result.total)
             }
-            LaunchedEffect(board) { board.loadIfNeeded(fetch = ::fetch) }
+            LaunchedEffect(isActive, board) {
+                if (isActive) board.loadIfNeeded(fetch = ::fetch)
+            }
             Row(
                 Modifier.padding(start = 16.dp, end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,

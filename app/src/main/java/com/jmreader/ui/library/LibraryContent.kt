@@ -75,6 +75,7 @@ internal fun LibraryContent(
     repo: JmRepository,
     state: LibraryState,
     member: Member,
+    isSelected: Boolean,
     onOpen: (Long) -> Unit,
     onDownloads: () -> Unit,
     onBlocks: () -> Unit,
@@ -128,8 +129,8 @@ internal fun LibraryContent(
     }
 
     // 只在「收藏夹变了 / 首次进入 / 过了保鲜期」时请求，切回本页不重复拉
-    LaunchedEffect(member.uid, accountSession, folderId, tab) {
-        if (tab == 0) {
+    LaunchedEffect(isSelected, member.uid, accountSession, folderId, tab) {
+        if (isSelected && tab == 0) {
             state.loadFavoritesIfNeeded(
                 uid = member.uid,
                 accountSession = accountSession,
@@ -140,8 +141,8 @@ internal fun LibraryContent(
         }
     }
 
-    LaunchedEffect(member.uid, accountSession, tab) {
-        if (tab == 1) {
+    LaunchedEffect(isSelected, member.uid, accountSession, tab) {
+        if (isSelected && tab == 1) {
             state.loadHistoryIfNeeded(
                 uid = member.uid,
                 accountSession = accountSession,

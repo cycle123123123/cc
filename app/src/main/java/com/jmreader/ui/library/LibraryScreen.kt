@@ -70,6 +70,7 @@ fun LibraryScreen(
     onDownloads: () -> Unit,
     onBlocks: () -> Unit,
     onCheckUpdate: () -> Unit,
+    isSelected: Boolean,
 ) {
     val member by repo.auth.member.collectAsState()
     val container = LocalAppContainer.current
@@ -78,8 +79,8 @@ fun LibraryScreen(
     val scope = rememberCoroutineScope()
 
     // 進「我的」時順手檢查追更（6 小時一次；手動「知道了」不影響下次自動檢查）
-    LaunchedEffect(member?.uid) {
-        if (member != null) {
+    LaunchedEffect(isSelected, member?.uid) {
+        if (isSelected && member != null) {
             container.favoriteWatch.check(repo)
         }
     }
@@ -142,6 +143,7 @@ fun LibraryScreen(
                     repo = repo,
                     state = state,
                     member = member!!,
+                    isSelected = isSelected,
                     onStats = onStats,
                     onDiagnostics = onDiagnostics,
                     onOpen = onOpen,

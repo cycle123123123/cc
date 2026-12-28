@@ -196,11 +196,13 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
                     .padding(padding)
                     .backdropSource(backdrop),
             ) { tab ->
-                CompositionLocalProvider(LocalMetaBadgesActive provides (overlays.isEmpty() && tab == rootMotion.settled)) {
+                val isSelected = tab == rootMotion.settled
+                CompositionLocalProvider(LocalMetaBadgesActive provides (overlays.isEmpty() && isSelected)) {
                     when (tab) {
                         RootTab.HOME -> HomeScreen(
                             repo = repo,
                             state = homeState,
+                            isSelected = isSelected,
                             onOpen = { push(Screen.Detail(it, clicks.launch)) },
                             onContinue = { item -> push(Screen.Reader(item.albumId, item.cid, item.title)) },
                             onSearch = { push(Screen.Search()) },
@@ -209,6 +211,7 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
                         RootTab.DISCOVER -> DiscoverScreen(
                             repo = repo,
                             state = discoverState,
+                            isSelected = isSelected,
                             onOpen = { push(Screen.Detail(it, clicks.launch)) },
                             onSearchTag = { push(Screen.Search(it)) },
                         )
@@ -216,6 +219,7 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
                         RootTab.ME -> LibraryScreen(
                             repo = repo,
                             state = libraryState,
+                            isSelected = isSelected,
                             onStats = { push(Screen.Stats) },
                             onDiagnostics = { push(Screen.Diagnostics) },
                             onOpen = { push(Screen.Detail(it, clicks.launch)) },

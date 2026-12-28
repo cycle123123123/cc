@@ -16,6 +16,8 @@ import kotlinx.coroutines.sync.withPermit
 internal class DetailPreviewState<T : Any>(val chapterId: Long) {
     var comic by mutableStateOf<ComicRead?>(null)
         private set
+    var selectedPages by mutableStateOf<List<PageImage>>(emptyList())
+        private set
     var thumbs by mutableStateOf<List<Pair<PageImage, T>>>(emptyList())
         private set
     var completed by mutableStateOf(false)
@@ -40,6 +42,7 @@ internal class DetailPreviewState<T : Any>(val chapterId: Long) {
             }
             comic = data
             val picked = data.images.shuffled(Random(chapterId)).take(PREVIEW_COUNT).sortedBy { it.page }
+            selectedPages = picked
             val ready = thumbs.associate { (page, image) -> page.page to image }.toMutableMap()
             val gate = Semaphore(2)
             coroutineScope {

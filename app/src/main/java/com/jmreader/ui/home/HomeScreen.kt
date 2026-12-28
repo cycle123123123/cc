@@ -83,6 +83,7 @@ fun HomeScreen(
     onOpen: (Long) -> Unit,
     onContinue: (LastRead) -> Unit,
     onSearch: () -> Unit,
+    isSelected: Boolean,
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -136,7 +137,8 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isSelected) {
+        if (!isSelected) return@LaunchedEffect
         // 首次进入拉第一页；再次进入时只有数据过期才静默刷新（旧列表继续显示）
         val firstLoad = !pager.loaded && pager.error == null
         val stale = RefreshPolicy.isStale(
@@ -144,7 +146,7 @@ fun HomeScreen(
             System.currentTimeMillis(),
             RefreshPolicy.ListTtlMs,
         )
-        if (firstLoad || (stale && pager.items.isNotEmpty())) {
+        if (firstLoad || (stale && pager.loaded)) {
             val cacheJob = if (pager.items.isEmpty()) {
                 val readToken = state.cacheGuard.beginCacheRead()
                 launch {
