@@ -1,8 +1,6 @@
 package com.jmreader.ui.components
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -40,6 +38,7 @@ import androidx.compose.ui.unit.sp
 
 import com.jmreader.data.JmRepository
 import com.jmreader.data.model.AlbumBrief
+import com.jmreader.ui.theme.pressMotion
 import com.jmreader.ui.theme.IosFillGray
 import com.jmreader.ui.theme.IosLabelPrimary
 
@@ -83,14 +82,15 @@ fun AlbumCard(
         } else null
     }
     val coverShape = RoundedCornerShape(10.dp)
-    val source = remember(album.id) { CoverSource() }
+    val session = repo.auth.accountSession
+    val source = remember(coverRequest, session) { CoverSource(coverUrl, session) }
     val clicks = LocalCoverClicks.current
     val open = { clicks.dispatch(source, onClick) }
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale = animateFloatAsState(
-        if (pressed) 0.964f else 1f,
-        animationSpec = if (pressed) tween(85) else spring(dampingRatio = 0.76f, stiffness = 560f),
+        if (pressed) 0.98f else 1f,
+        animationSpec = pressMotion(pressed),
         label = "coverPress",
     )
     val clickModifier = if (onLongClick != null) {
@@ -122,6 +122,7 @@ fun AlbumCard(
             AsyncImage(
                 model = coverRequest,
                 onSuccess = { result ->
+                    source.bitmap = (result.result.drawable as? BitmapDrawable)?.bitmap
                     if (compare) bitmap = (result.result.drawable as? BitmapDrawable)?.bitmap
                 },
                 contentDescription = album.name,

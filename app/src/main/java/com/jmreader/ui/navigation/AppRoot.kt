@@ -4,16 +4,16 @@ import android.app.Activity
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
@@ -24,8 +24,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -38,8 +36,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import com.jmreader.ui.theme.JmPalette
+import com.jmreader.ui.theme.MotionEaseOut
 
 import com.jmreader.data.JmRepository
 import com.jmreader.data.update.UpdateCheckResult
@@ -48,6 +54,7 @@ import com.jmreader.ui.common.LocalAppContainer
 import com.jmreader.ui.common.rememberToaster
 import com.jmreader.ui.components.LocalMetaBadgesActive
 import com.jmreader.ui.detail.DetailScreen
+import com.jmreader.ui.detail.DetailPreviewCache
 import com.jmreader.ui.discover.DiscoverScreen
 import com.jmreader.ui.discover.DiscoverState
 import com.jmreader.ui.home.HomeScreen
@@ -79,13 +86,14 @@ private data class NavFrame(val screen: Screen?, val depth: Int)
 @Composable
 private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
     var movingDetail by remember { mutableStateOf<Screen.Detail?>(null) }
-    var tab by remember { mutableStateOf(RootTab.HOME) }
+    val rootMotion = remember { RootTabMotion() }
     val overlays = remember { mutableStateListOf<Screen>() }
     val homeState = remember { HomeState() }
     val discoverState = remember { DiscoverState() }
     val libraryState = remember { LibraryState() }
     val scope = rememberCoroutineScope()
     val container = LocalAppContainer.current
+    val previewCache = remember { DetailPreviewCache() }
     // 「我的」底栏小红点：只在有追更提醒时亮
     val member by repo.auth.member.collectAsState()
     val pendingWatchCount = member?.uid?.let { uid ->
@@ -128,44 +136,49 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
         }
     }
 
-    fun push(screen: Screen) {
+    fun push(screen: Screen, from: Screen? = null) {
+        if (overlays.lastOrNull() !== from || (from == null && rootMotion.moving)) return
         movingDetail = screen as? Screen.Detail
         overlays.add(screen)
     }
 
-    fun pop() {
-        if (overlays.isNotEmpty()) {
+    fun pop(from: Screen? = overlays.lastOrNull()) {
+        if (from != null && overlays.lastOrNull() === from) {
             movingDetail = overlays.removeAt(overlays.lastIndex) as? Screen.Detail
         }
     }
 
-    BackHandler(enabled = overlays.isNotEmpty() || tab != RootTab.HOME) {
-        if (overlays.isNotEmpty()) pop() else tab = RootTab.HOME
+    BackHandler(enabled = overlays.isNotEmpty() || rootMotion.highlighted != RootTab.HOME || rootMotion.moving) {
+        if (overlays.isNotEmpty()) pop() else rootMotion.select(RootTab.HOME)
     }
 
-    val backdrop = rememberBackdropSource(enabled = overlays.isEmpty())
-
-    LaunchedEffect(tab, overlays.isEmpty()) {
-        if (overlays.isEmpty()) {
+    val captureBackdrop = overlays.isEmpty() && !rootMotion.moving
+    val backdrop = rememberBackdropSource(enabled = captureBackdrop)
+    LaunchedEffect(rootMotion.settled, captureBackdrop) {
+        if (captureBackdrop) {
             withFrameNanos { }
             backdrop.requestCapture(force = true)
         }
     }
 
     Box(Modifier.fillMaxSize()) {
-        Scaffold(bottomBar = {}) { padding ->
-            CompositionLocalProvider(LocalMetaBadgesActive provides overlays.isEmpty()) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .padding(padding)
-                        .backdropSource(backdrop),
-                ) {
+        Scaffold(
+            bottomBar = {},
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        ) { padding ->
+            RootTabPages(
+                motion = rootMotion,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .backdropSource(backdrop),
+            ) { tab ->
+                CompositionLocalProvider(LocalMetaBadgesActive provides (overlays.isEmpty() && tab == rootMotion.settled)) {
                     when (tab) {
                         RootTab.HOME -> HomeScreen(
                             repo = repo,
                             state = homeState,
-                            onOpen = { push(Screen.Detail(it, clicks.origin)) },
+                            onOpen = { push(Screen.Detail(it, clicks.launch)) },
                             onContinue = { item -> push(Screen.Reader(item.albumId, item.cid, item.title)) },
                             onSearch = { push(Screen.Search()) },
                         )
@@ -173,7 +186,7 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
                         RootTab.DISCOVER -> DiscoverScreen(
                             repo = repo,
                             state = discoverState,
-                            onOpen = { push(Screen.Detail(it, clicks.origin)) },
+                            onOpen = { push(Screen.Detail(it, clicks.launch)) },
                             onSearchTag = { push(Screen.Search(it)) },
                         )
 
@@ -182,7 +195,7 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
                             state = libraryState,
                             onStats = { push(Screen.Stats) },
                             onDiagnostics = { push(Screen.Diagnostics) },
-                            onOpen = { push(Screen.Detail(it, clicks.origin)) },
+                            onOpen = { push(Screen.Detail(it, clicks.launch)) },
                             onDownloads = { push(Screen.Downloads) },
                             onBlocks = { push(Screen.Blocks) },
                             onCheckUpdate = { checkUpdate(true) },
@@ -193,13 +206,18 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
         }
 
         // 悬浮玻璃底栏：单独一层盖在内容之上，采样层里不含它自己
-        if (overlays.isEmpty()) {
+        AnimatedVisibility(
+            visible = overlays.isEmpty(),
+            enter = fadeIn(tween(190, easing = MotionEaseOut)) +
+                slideInVertically(tween(210, easing = MotionEaseOut)) { it / 3 },
+            exit = fadeOut(tween(170, easing = MotionEaseOut)) +
+                slideOutVertically(tween(200, easing = MotionEaseOut)) { it / 3 },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
             GlassBottomBar(
-                selected = tab,
-                onSelect = { tab = it },
+                motion = rootMotion,
                 source = backdrop,
                 meBadge = pendingWatchCount > 0,
-                modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
     }
@@ -211,6 +229,13 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
         ReaderWindowEffectsController(AndroidReaderSystemEffects(activity, view))
     }
     val readerOpen = currentOverlay is Screen.Reader
+    LaunchedEffect(readerOpen, JmPalette.dark, activity, view) {
+        val window = activity?.window ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(window, view)
+        val lightIcons = !readerOpen && !JmPalette.dark
+        controller.isAppearanceLightStatusBars = lightIcons
+        controller.isAppearanceLightNavigationBars = lightIcons
+    }
     DisposableEffect(readerEffects, readerOpen) {
         if (!readerOpen) {
             readerEffects.restore()
@@ -221,33 +246,19 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
         onDispose { readerEffects.restore() }
     }
 
+    val layoutDirection = LocalLayoutDirection.current
     AnimatedContent(
         targetState = NavFrame(currentOverlay, currentDepth),
         modifier = Modifier.fillMaxSize(),
         transitionSpec = {
             val forward = targetState.depth > initialState.depth
             val detail = (if (forward) targetState else initialState).screen as? Screen.Detail
-            val change = when {
-                initialState.depth == targetState.depth ->
-                    fadeIn(tween(160)) togetherWith fadeOut(tween(140))
-                detail?.origin != null -> {
-                    val settle = spring<Float>(dampingRatio = 0.92f, stiffness = 400f)
-                    if (forward) {
-                        fadeIn(tween(140)) togetherWith
-                            (scaleOut(settle, targetScale = 0.965f) + fadeOut(tween(210)))
-                    } else {
-                        (scaleIn(settle, initialScale = 0.965f) + fadeIn(tween(200))) togetherWith
-                            fadeOut(tween(190, delayMillis = 70))
-                    }
-                }
-                forward ->
-                    (slideInHorizontally(spring(0.94f, 390f)) { it } + fadeIn(tween(110))) togetherWith
-                        (slideOutHorizontally(tween(290)) { -it / 5 } + fadeOut(tween(260)))
-                else ->
-                    (slideInHorizontally(tween(280)) { -it / 5 } + fadeIn(tween(180))) togetherWith
-                        (slideOutHorizontally(tween(290)) { it } + fadeOut(tween(130, 160)))
-            }
-            change.apply { targetContentZIndex = targetState.depth.toFloat() }
+            overlayMotion(
+                initialDepth = initialState.depth,
+                targetDepth = targetState.depth,
+                detail = detail != null,
+                rtl = layoutDirection == LayoutDirection.Rtl,
+            ).apply { targetContentZIndex = targetState.depth.toFloat() } using null
         },
         label = "overlayNav",
     ) { frame ->
@@ -256,13 +267,15 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
             Spacer(Modifier)
         } else {
             CompositionLocalProvider(LocalMetaBadgesActive provides (current === currentOverlay)) {
-                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                val overlayBg = if (current is Screen.Reader) Color.Black else MaterialTheme.colorScheme.background
+                val elevation = if (current !is Screen.Detail) 10.dp else 0.dp
+                Box(Modifier.fillMaxSize().shadow(elevation).background(overlayBg)) {
                 when (current) {
                     is Screen.Search -> SearchScreen(
                         repo = repo,
                         state = current.state,
-                        onBack = { pop() },
-                        onOpen = { push(Screen.Detail(it, clicks.origin)) },
+                        onBack = { pop(current) },
+                        onOpen = { push(Screen.Detail(it, clicks.launch), from = current) },
                         initialQuery = current.query,
                     )
 
@@ -270,28 +283,43 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
                         repo = repo,
                         authorName = current.name,
                         state = current.state,
-                        onBack = { pop() },
-                        onOpen = { push(Screen.Detail(it, clicks.origin)) },
+                        onBack = { pop(current) },
+                        onOpen = { push(Screen.Detail(it, clicks.launch), from = current) },
                     )
 
                     is Screen.Detail -> {
-                        val origin = current.origin
-                        val flight = if (origin != null && movingDetail === current) {
+                        val cover = current.cover
+                        val coverBitmap = cover?.bitmapFor(
+                            repo.coverUrl(current.id.toString(), tall = true),
+                            repo.auth.accountSession,
+                        )
+                        val leaving = current !== currentOverlay
+                        val flightOrigin = when {
+                            movingDetail !== current -> null
+                            leaving -> cover?.returnBounds()
+                            else -> cover?.origin
+                        }
+                        val flight = if (flightOrigin != null) {
                             val progress = transition.animateFloat(
-                                transitionSpec = { tween(310, easing = CoverEasing) },
+                                transitionSpec = {
+                                    tween(if (targetState == EnterExitState.Visible) DETAIL_ENTER_MS else DETAIL_RETURN_MS, easing = CoverEasing)
+                                },
                                 label = "coverFlight",
                             ) { if (it == EnterExitState.Visible) 1f else 0f }
-                            CoverFlight(origin, progress)
+                            CoverFlight(flightOrigin, coverBitmap, progress)
                         } else null
                         CompositionLocalProvider(LocalCoverFlight provides flight) {
                             DetailScreen(
                                 repo = repo,
                                 albumId = current.id,
-                                onBack = { pop() },
-                                onRead = { cid, title -> push(Screen.Reader(current.id, cid, title)) },
-                                onOpenAuthor = { name -> push(Screen.AuthorWorks(name)) },
-                                onSearchTag = { tag -> push(Screen.Search(tag)) },
-                                onOpenAlbum = { id -> push(Screen.Detail(id, clicks.origin)) },
+                                previewCache = previewCache,
+                                isActive = !leaving,
+                                launchedCover = cover,
+                                onBack = { pop(current) },
+                                onRead = { cid, title -> push(Screen.Reader(current.id, cid, title), from = current) },
+                                onOpenAuthor = { name -> push(Screen.AuthorWorks(name), from = current) },
+                                onSearchTag = { tag -> push(Screen.Search(tag), from = current) },
+                                onOpenAlbum = { id -> push(Screen.Detail(id, clicks.launch), from = current) },
                             )
                         }
                     }
@@ -308,9 +336,7 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
                                 title = current.title,
                                 restoreProgress = current.restoreProgress,
                                 isActive = isCurrent,
-                                onBack = {
-                                    if (overlays.lastOrNull() === current) pop()
-                                },
+                                onBack = { pop(current) },
                                 onOpenChapter = { newCid, newTitle ->
                                     if (overlays.lastOrNull() === current) {
                                         overlays[overlays.lastIndex] = Screen.Reader(
@@ -326,15 +352,15 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
                     }
 
                     Screen.Downloads -> DownloadsScreen(
-                        onBack = { pop() },
-                        onRead = { task -> push(Screen.Reader(task.albumId, task.cid, task.title)) },
+                        onBack = { pop(current) },
+                        onRead = { task -> push(Screen.Reader(task.albumId, task.cid, task.title), from = current) },
                     )
 
-                    Screen.Blocks -> BlocksScreen(repo = repo, onBack = { pop() })
+                    Screen.Blocks -> BlocksScreen(repo = repo, onBack = { pop(current) })
 
-                    Screen.Stats -> StatsScreen(onBack = { pop() })
+                    Screen.Stats -> StatsScreen(onBack = { pop(current) })
 
-                    Screen.Diagnostics -> DiagnosticsScreen(onBack = { pop() })
+                    Screen.Diagnostics -> DiagnosticsScreen(onBack = { pop(current) })
                 }
                 }
             }

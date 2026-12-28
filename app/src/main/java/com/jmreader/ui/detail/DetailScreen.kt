@@ -1,5 +1,7 @@
 package com.jmreader.ui.detail
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -9,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.derivedStateOf
+import com.jmreader.ui.navigation.CoverLaunch
 import com.jmreader.ui.navigation.DetailSideInset
 import com.jmreader.ui.navigation.DetailTopInset
 import com.jmreader.ui.navigation.LocalCoverFlight
@@ -44,14 +47,18 @@ import com.jmreader.ui.components.IosSegmentedControl
 import com.jmreader.ui.theme.IosBlue
 import com.jmreader.ui.theme.IosGroupedBg
 import com.jmreader.ui.theme.IosLabelSecondary
+import com.jmreader.ui.theme.MotionEaseOut
 
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 @Composable
-fun DetailScreen(
+internal fun DetailScreen(
     repo: JmRepository,
     albumId: Long,
+    previewCache: DetailPreviewCache,
+    isActive: Boolean,
+    launchedCover: CoverLaunch?,
     onBack: () -> Unit,
     onRead: (Long, String) -> Unit,
     onOpenAuthor: (String) -> Unit,
@@ -64,7 +71,9 @@ fun DetailScreen(
     val scope = rememberCoroutineScope()
     // 状态挂在 albumId 上：换作品整块重建
     val member by repo.auth.member.collectAsState()
-    val state = remember(albumId, member?.uid, repo.auth.accountSession) { DetailState(albumId, container) }
+    val session = repo.auth.accountSession
+    val state = remember(albumId, member?.uid, session) { DetailState(albumId, container) }
+    val coverBitmap = launchedCover?.bitmapFor(repo.coverUrl(albumId.toString(), tall = true), session)
 
     var detailTab by remember { mutableIntStateOf(0) }
     var reloadKey by remember { mutableIntStateOf(0) }
@@ -79,8 +88,15 @@ fun DetailScreen(
     val detail = state.detail
     val chapters = state.chapters
     val previewChapter = chapters.firstOrNull()?.id
-    val preview = remember(state, previewChapter) {
-        previewChapter?.let { DetailPreviewState<android.graphics.Bitmap>(it) }
+    val previewKey = previewChapter?.let { DetailPreviewCache.Key(albumId, it, session) }
+    val preview = remember(state, previewKey) {
+        previewKey?.let { previewCache.get(it) ?: DetailPreviewState<android.graphics.Bitmap>(it.chapterId) }
+    }
+    LaunchedEffect(preview, isActive) {
+        if (isActive && preview != null) preview.loadThumbnails(repo, albumId)
+    }
+    LaunchedEffect(preview, preview?.completed) {
+        if (previewKey != null && preview?.completed == true) previewCache.put(previewKey, preview)
     }
     val displayChapters = if (chaptersReversed) chapters.asReversed() else chapters
     val comments = state.comments
@@ -129,16 +145,32 @@ fun DetailScreen(
             val listState = rememberLazyListState()
             val atTop by remember(listState) { derivedStateOf { !listState.canScrollBackward } }
             val flight = LocalCoverFlight.current?.takeIf { atTop }
-            when {
-                state.loading -> CircularProgressIndicator(color = IosBlue, modifier = Modifier.align(Alignment.Center))
+            val phase = when {
+                state.loading -> DetailPhase.LOADING
+                album == null -> DetailPhase.ERROR
+                else -> DetailPhase.READY
+            }
+            Crossfade(
+                targetState = phase,
+                animationSpec = tween(180, easing = MotionEaseOut),
+                label = "detailPhase",
+            ) { currentPhase ->
+                when (currentPhase) {
+                    DetailPhase.LOADING -> Box(Modifier.fillMaxSize()) {
+                        CircularProgressIndicator(color = IosBlue, modifier = Modifier.align(Alignment.Center))
+                    }
 
-                album == null -> ErrorState(
-                    message = state.error ?: "載入失敗",
-                    modifier = Modifier.align(Alignment.Center),
-                    onRetry = { reloadKey++ },
-                )
+                    DetailPhase.ERROR -> Box(Modifier.fillMaxSize()) {
+                        ErrorState(
+                            message = state.error ?: "載入失敗",
+                            modifier = Modifier.align(Alignment.Center),
+                            onRetry = { reloadKey++ },
+                        )
+                    }
 
-                else -> LazyColumn(
+                    DetailPhase.READY -> {
+                        val readyAlbum = album ?: return@Crossfade
+                        LazyColumn(
                     state = listState,
                     contentPadding = PaddingValues(start = DetailSideInset, end = DetailSideInset, top = DetailTopInset, bottom = 32.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -147,8 +179,9 @@ fun DetailScreen(
                     item(key = "header") {
                         DetailHeaderCard(
                             coverProgress = flight?.progress,
+                            coverBitmap = coverBitmap,
                             repo = repo,
-                            album = album,
+                            album = readyAlbum,
                             isFavorite = state.isFavorite,
                             isSingleChapter = chapters.size <= 1,
                             preview = preview,
@@ -360,14 +393,18 @@ fun DetailScreen(
                             },
                         )
                     }
+                    }
+                }
                 }
             }
             if (flight != null && (state.loading || album != null)) {
-                MovingCover(repo.coverUrl(albumId.toString(), tall = true), flight, state.loading)
+                MovingCover(flight, state.loading)
             }
         }
     }
 }
+
+private enum class DetailPhase { LOADING, ERROR, READY }
 
 private fun showEnqueueToast(toast: Toaster, result: EnqueueResult) {
     when (result) {

@@ -5,11 +5,17 @@ import com.jmreader.data.model.PageImage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class DetailPreviewStateTest {
     private val comic = ComicRead(images = (1..12).map { PageImage(page = it) })
 
@@ -52,6 +58,33 @@ class DetailPreviewStateTest {
         assertEquals(calls, state.thumbs.map { it.first.page })
     }
 
+    @Test fun fastPreviewAppearsWithoutWaitingForSlowFirstPageAndConcurrencyStaysBounded() = runTest {
+        val state = DetailPreviewState<Int>(14)
+        var requests = 0
+        var active = 0
+        var peak = 0
+        launch {
+            state.load({ delay(300); comic }, { _, page ->
+                val order = ++requests
+                peak = maxOf(peak, ++active)
+                try {
+                    delay(if (order == 1) 700 else 200)
+                    page.page
+                } finally {
+                    active--
+                }
+            })
+        }
+        advanceTimeBy(500)
+        runCurrent()
+        assertEquals(1, state.thumbs.size)
+        assertEquals(2, peak)
+        advanceUntilIdle()
+        assertTrue(state.completed)
+        assertEquals(PREVIEW_COUNT, requests)
+        assertEquals(1000L, testScheduler.currentTime)
+    }
+
     @Test fun cancellationRetainsDecodedPagesAndResumesOnlyMissingOnes() = runTest {
         val state = DetailPreviewState<Int>(14)
         val secondPage = CompletableDeferred<Unit>()
@@ -59,7 +92,7 @@ class DetailPreviewStateTest {
         var calls = 0
         val interrupted = launch {
             state.load({ comic }, { _, page ->
-                if (++calls == 2) {
+                if (++calls >= 2) {
                     secondPage.complete(Unit)
                     stop.await()
                 }

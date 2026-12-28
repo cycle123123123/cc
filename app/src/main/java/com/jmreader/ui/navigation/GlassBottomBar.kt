@@ -7,13 +7,13 @@ import android.os.Build
 import android.os.SystemClock
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -48,9 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -73,9 +71,14 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -88,10 +91,12 @@ import com.jmreader.ui.theme.IosPink
 import com.jmreader.ui.theme.JmPalette
 
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.semantics.Role
+import com.jmreader.ui.theme.MotionEaseOut
+import com.jmreader.ui.theme.pressMotion
 private data class NavTabSpec(
     val tab: RootTab,
     val label: String,
@@ -181,36 +186,24 @@ half4 main(float2 coord) {
  */
 @Composable
 internal fun GlassBottomBar(
-    selected: RootTab,
-    onSelect: (RootTab) -> Unit,
+    motion: RootTabMotion,
     source: BackdropSource,
     meBadge: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
+    val dragDirection = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
-
-    var dragging by remember { mutableStateOf(false) }
-    var committed by remember { mutableIntStateOf(selected.ordinal) }
+    val motionEnabled = scope.coroutineContext[MotionDurationScale]?.scaleFactor != 0f
+    val dragging = motion.dragging
     var dragStretchTarget by remember { mutableFloatStateOf(0f) }
     val lastDragMs = remember { mutableLongStateOf(0L) }
 
-    // 动画单位是「第几个 tab」(0f..2f)，计算拉伸时再乘以每格 dp 宽度还原线速度。
-    val lensPos = remember { Animatable(selected.ordinal.toFloat()) }
-    LaunchedEffect(selected) {
-        if (dragging) return@LaunchedEffect
-        committed = selected.ordinal
-        lensPos.animateTo(
-            targetValue = selected.ordinal.toFloat(),
-            animationSpec = spring(dampingRatio = 0.74f, stiffness = 510f),
-        )
-    }
-
     // 手指停住 ~70ms 后拉伸平滑回落。用时间戳判断，而不是 LaunchedEffect(dragStretchTarget)：
     // 拉伸打满 20dp 后目标值不再变化，靠 key 重启的计时会把持续快拖误判成「停顿」。
-    LaunchedEffect(dragging) {
-        if (!dragging) return@LaunchedEffect
+    LaunchedEffect(dragging, motionEnabled) {
+        if (!dragging || !motionEnabled) return@LaunchedEffect
         while (isActive) {
             withFrameNanos { }
             if (SystemClock.uptimeMillis() - lastDragMs.longValue >= 70L) {
@@ -220,12 +213,12 @@ internal fun GlassBottomBar(
     }
 
     val dragStretch by animateFloatAsState(
-        targetValue = if (dragging) dragStretchTarget else 0f,
+        targetValue = if (dragging && motionEnabled) dragStretchTarget else 0f,
         animationSpec = spring(dampingRatio = 0.65f, stiffness = 460f),
         label = "dragStretch",
     )
     val lensScale by animateFloatAsState(
-        targetValue = if (dragging) 1.05f else 1f,
+        targetValue = if (dragging && motionEnabled) 1.025f else 1f,
         animationSpec = spring(dampingRatio = 0.6f, stiffness = 500f),
         label = "lensScale",
     )
@@ -246,21 +239,15 @@ internal fun GlassBottomBar(
         val baseLensWidth = (itemWidth - BottomBarMetrics.LensHorizontalPadding * 2)
             .coerceAtMost(BottomBarMetrics.LensMaxWidth)
 
-        // 按真实 dp/s 换算速度 -> 水平液态拉伸（点击切页与手指拖拽均生效）
-        val animVelocityDp = abs(lensPos.velocity) * itemWidth.value
-        val velocityStretch = (animVelocityDp * 0.022f)
-            .coerceIn(0f, BottomBarMetrics.LensMaxStretch.value)
-        val stretchDp = maxOf(velocityStretch, dragStretch).dp
+        val stretchDp = dragStretch.dp
         val squashDp = (stretchDp * 0.14f).coerceAtMost(3.dp)
 
         val lensWidth = (baseLensWidth + stretchDp)
             .coerceAtMost(barWidth - BottomBarMetrics.LensHorizontalPadding * 2)
         val lensHeight = BottomBarMetrics.LensHeight - squashDp
-        val itemCenter = itemWidth * lensPos.value + itemWidth / 2
         val minLensX = BottomBarMetrics.LensHorizontalPadding
         val maxLensX = (barWidth - lensWidth - BottomBarMetrics.LensHorizontalPadding)
             .coerceAtLeast(minLensX)
-        val lensX = (itemCenter - lensWidth / 2).coerceIn(minLensX, maxLensX)
         val lensY = (BottomBarMetrics.Height - lensHeight) / 2
 
         val isBlurred = source.supported && source.hasCapture
@@ -281,64 +268,39 @@ internal fun GlassBottomBar(
                     source.barHeightPx = bounds.height
                     if (changed) source.requestCapture(force = true)
                 }
-                .pointerInput(itemWidth, NAV_TABS.size) {
+                .pointerInput(itemWidth, dragDirection) {
                     val itemPx = itemWidth.toPx()
+                    val velocity = VelocityTracker()
                     detectHorizontalDragGestures(
                         onDragStart = {
-                            dragging = true
-                            // pointerInput 的协程不随重组重启，读 selected 会拿到首帧的旧值
-                            // （在「發現/我的」起手拖拽会把 committed 重置成 0），
-                            // 所以直接用镜片当前落点作为「已提交页」。
-                            committed = lensPos.value.roundToInt()
-                                .coerceIn(0, NAV_TABS.size - 1)
+                            velocity.resetTracking()
+                            motion.beginDrag()
                             dragStretchTarget = 0f
                             lastDragMs.longValue = SystemClock.uptimeMillis()
-                            scope.launch { lensPos.stop() }
                         },
                         onHorizontalDrag = { change, dragAmount ->
+                            velocity.addPointerInputChange(change)
                             change.consume()
                             lastDragMs.longValue = SystemClock.uptimeMillis()
                             val dragDp = with(density) { dragAmount.toDp().value }
                             dragStretchTarget = (abs(dragDp) * 1.5f)
                                 .coerceIn(0f, BottomBarMetrics.LensMaxStretch.value)
-
-                            val next = (lensPos.value + dragAmount / itemPx)
-                                .coerceIn(0f, (NAV_TABS.size - 1).toFloat())
-                            scope.launch { lensPos.snapTo(next) }
-
-                            // 镜片中心越过两格中线立即切换页面，内容实时跟随
-                            val near = next.roundToInt().coerceIn(0, NAV_TABS.size - 1)
-                            if (near != committed) {
-                                committed = near
+                            val previous = motion.highlighted
+                            motion.dragBy(dragDirection * dragAmount / itemPx)
+                            if (previous != motion.highlighted) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSelect(NAV_TABS[near].tab)
                             }
                         },
                         onDragEnd = {
-                            dragging = false
                             dragStretchTarget = 0f
-                            val target = lensPos.value.roundToInt().coerceIn(0, NAV_TABS.size - 1)
-                            scope.launch {
-                                lensPos.animateTo(
-                                    target.toFloat(),
-                                    spring(dampingRatio = 0.74f, stiffness = 510f),
-                                )
-                            }
-                            if (target != committed) {
-                                committed = target
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSelect(NAV_TABS[target].tab)
-                            }
+                            motion.endDrag(
+                                cancelled = false,
+                                velocityTabsPerSecond = dragDirection * velocity.calculateVelocity().x / itemPx,
+                            )
                         },
                         onDragCancel = {
-                            dragging = false
                             dragStretchTarget = 0f
-                            scope.launch {
-                                lensPos.animateTo(
-                                    committed.toFloat(),
-                                    spring(dampingRatio = 0.74f, stiffness = 510f),
-                                )
-                            }
+                            motion.endDrag(cancelled = true)
                         },
                     )
                 }
@@ -365,8 +327,8 @@ internal fun GlassBottomBar(
 
                 isBlurred -> Brush.verticalGradient(
                     listOf(
-                        Color.White.copy(alpha = 0.30f),
-                        Color.White.copy(alpha = 0.14f),
+                        Color.White.copy(alpha = 0.56f),
+                        Color(0xFFF6F6F8).copy(alpha = 0.44f),
                     ),
                 )
 
@@ -444,7 +406,11 @@ internal fun GlassBottomBar(
             }
             Box(
                 Modifier
-                    .offset(x = lensX, y = lensY)
+                    .offset {
+                        val center = itemWidth * motion.position + itemWidth / 2
+                        val x = (center - lensWidth / 2).coerceIn(minLensX, maxLensX)
+                        IntOffset(x.roundToPx(), lensY.roundToPx())
+                    }
                     .size(width = lensWidth, height = lensHeight)
                     .scale(lensScale)
                     .shadow(
@@ -468,9 +434,9 @@ internal fun GlassBottomBar(
                     ),
             )
 
-            Row(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxSize().selectableGroup()) {
                 NAV_TABS.forEach { spec ->
-                    val isSelected = selected == spec.tab
+                    val isSelected = motion.highlighted == spec.tab
                     GlassTabItem(
                         spec = spec,
                         selected = isSelected,
@@ -478,7 +444,7 @@ internal fun GlassBottomBar(
                         onClick = {
                             if (!isSelected) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSelect(spec.tab)
+                                motion.select(spec.tab)
                             }
                         },
                     )
@@ -561,18 +527,18 @@ private fun RowScope.GlassTabItem(
 ) {
     val tint by animateColorAsState(
         targetValue = if (selected) IosBlue else IosLabelPrimary.copy(alpha = 0.85f),
-        animationSpec = tween(180),
+        animationSpec = tween(150, easing = MotionEaseOut),
         label = "tabTint",
     )
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val iconScale = animateFloatAsState(
         targetValue = when {
-            pressed -> 0.91f
-            selected -> 1.08f
+            pressed -> 0.95f
+            selected -> 1.035f
             else -> 1f
         },
-        animationSpec = if (pressed) tween(85) else spring(dampingRatio = 0.72f, stiffness = 550f),
+        animationSpec = pressMotion(pressed),
         label = "tabScale",
     )
 
@@ -580,7 +546,9 @@ private fun RowScope.GlassTabItem(
         modifier = Modifier
             .weight(1f)
             .fillMaxHeight()
-            .clickable(
+            .selectable(
+                selected = selected,
+                role = Role.Tab,
                 interactionSource = interaction,
                 indication = null,
                 onClick = onClick,

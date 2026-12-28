@@ -2,6 +2,10 @@ package com.jmreader.ui.detail
 
 import android.graphics.Bitmap
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -56,6 +60,7 @@ import com.jmreader.ui.reader.savePageToGallery
 import com.jmreader.ui.theme.IosFillGray
 import com.jmreader.ui.theme.IosHairline
 import com.jmreader.ui.theme.IosLabelPrimary
+import com.jmreader.ui.theme.MotionEaseOut
 
 import kotlinx.coroutines.launch
 /** 详情页顶部预览：从第一话随机取几页，还原后等比裁切；点开是全屏看图。 */
@@ -67,26 +72,8 @@ internal fun PreviewStrip(
 ) {
     val chapterId = state.chapterId
     val thumbs = state.thumbs
-    var viewerIndex by remember(state) { mutableStateOf<Int?>(null) }
+    var viewer by remember(state) { mutableStateOf<Pair<List<PageImage>, Int>?>(null) }
     val scope = rememberCoroutineScope()
-
-    suspend fun load(retry: Boolean = false) {
-        state.load(
-            read = { repo.comicRead(chapterId) },
-            thumbnail = { data, page ->
-                repo.loadPage(
-                    cid = chapterId,
-                    page = page.page,
-                    url = page.image,
-                    aid = albumId,
-                    scrambleId = data.scrambleId,
-                    targetWidth = PREVIEW_WIDTH_PX,
-                )
-            },
-            retry = retry,
-        )
-    }
-    LaunchedEffect(state) { load() }
 
     if (state.completed && thumbs.isEmpty()) return
 
@@ -99,7 +86,7 @@ internal fun PreviewStrip(
             modifier = Modifier.padding(bottom = 8.dp),
         )
         if (state.failed) {
-            TextButton(onClick = { scope.launch { load(retry = true) } }) { Text("預覽載入失敗，點擊重試") }
+            TextButton(onClick = { scope.launch { state.loadThumbnails(repo, albumId, retry = true) } }) { Text("預覽載入失敗，點擊重試") }
             if (thumbs.isEmpty()) return@Column
         }
         Row(
@@ -115,43 +102,45 @@ internal fun PreviewStrip(
             val shape = RoundedCornerShape(10.dp)
             for (index in 0 until slotCount) {
                 val item = thumbs.getOrNull(index)
-                if (item != null) {
-                    val (page, bitmap) = item
-                    Image(
-                        bitmap = bitmap.asImageBitmap(),
-                        contentDescription = "預覽第 ${page.page} 頁",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(124.dp)
-                            .clip(shape)
-                            .border(0.5.dp, IosHairline, shape)
-                            .clickable { viewerIndex = index },
-                    )
-                } else {
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(124.dp)
-                            .clip(shape)
-                            .background(IosFillGray),
-                    )
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(124.dp)
+                        .clip(shape)
+                        .background(IosFillGray),
+                ) {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = item != null,
+                        enter = fadeIn(tween(180, easing = MotionEaseOut)),
+                        exit = ExitTransition.None,
+                    ) {
+                        val (page, bitmap) = item ?: return@AnimatedVisibility
+                        Image(
+                            bitmap = bitmap.asImageBitmap(),
+                            contentDescription = "預覽第 ${page.page} 頁",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .border(0.5.dp, IosHairline, shape)
+                                .clickable { viewer = thumbs.map { it.first } to index },
+                        )
+                    }
                 }
             }
         }
     }
 
     val data = state.comic
-    val index = viewerIndex
-    if (data != null && index != null && thumbs.isNotEmpty()) {
+    val selection = viewer
+    if (data != null && selection != null) {
         PreviewViewer(
             repo = repo,
             albumId = albumId,
             chapterId = chapterId,
             scrambleId = data.scrambleId,
-            pages = thumbs.map { it.first },
-            initialIndex = index.coerceIn(0, thumbs.lastIndex),
-            onDismiss = { viewerIndex = null },
+            pages = selection.first,
+            initialIndex = selection.second,
+            onDismiss = { viewer = null },
         )
     }
 }
@@ -220,20 +209,26 @@ internal fun PreviewViewer(
 
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     val image = loadedBitmaps[page.page]
-                    if (image != null) {
+                    when {
+                        failed && image == null -> TextButton(onClick = { failed = false }) {
+                            Text("圖片載入失敗，點擊重試", color = Color.White)
+                        }
+
+                        image == null -> CircularProgressIndicator(color = Color.White)
+                    }
+                    AnimatedVisibility(
+                        visible = image != null,
+                        enter = fadeIn(tween(160, easing = MotionEaseOut)),
+                        exit = ExitTransition.None,
+                    ) {
+                        val ready = image ?: return@AnimatedVisibility
                         ZoomablePage(
-                            bitmap = image,
+                            bitmap = ready,
                             description = "第 ${page.page} 頁",
                             onTap = {},
                             onZoomChanged = { zoomed = it },
                             onLongPress = { bmp -> saveCurrent(bmp, page.page) },
                         )
-                    } else if (failed) {
-                        TextButton(onClick = { failed = false }) {
-                            Text("圖片載入失敗，點擊重試", color = Color.White)
-                        }
-                    } else {
-                        CircularProgressIndicator(color = Color.White)
                     }
                 }
             }
@@ -258,12 +253,18 @@ internal fun PreviewViewer(
                     modifier = Modifier.weight(1f),
                 )
                 val currentBitmap = currentPage?.let { loadedBitmaps[it.page] }
-                if (currentBitmap != null) {
+                AnimatedVisibility(
+                    visible = currentBitmap != null,
+                    enter = fadeIn(tween(160, easing = MotionEaseOut)),
+                    exit = ExitTransition.None,
+                ) {
+                    val bmp = currentBitmap ?: return@AnimatedVisibility
+                    val pageNo = currentPage?.page ?: return@AnimatedVisibility
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(Color(0x330A84FF))
-                            .clickable { saveCurrent(currentBitmap, currentPage.page) }
+                            .clickable { saveCurrent(bmp, pageNo) }
                             .padding(horizontal = 12.dp, vertical = 5.dp),
                     ) {
                         Text("保存", color = Color(0xFF0A84FF), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -275,6 +276,27 @@ internal fun PreviewViewer(
             }
         }
     }
+}
+
+internal suspend fun DetailPreviewState<Bitmap>.loadThumbnails(
+    repo: JmRepository,
+    albumId: Long,
+    retry: Boolean = false,
+) {
+    load(
+        read = { repo.comicRead(chapterId) },
+        thumbnail = { data, page ->
+            repo.loadPage(
+                cid = chapterId,
+                page = page.page,
+                url = page.image,
+                aid = albumId,
+                scrambleId = data.scrambleId,
+                targetWidth = PREVIEW_WIDTH_PX,
+            )
+        },
+        retry = retry,
+    )
 }
 
 internal const val PREVIEW_COUNT = 4

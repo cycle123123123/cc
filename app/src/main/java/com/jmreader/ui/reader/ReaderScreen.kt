@@ -19,12 +19,15 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -76,6 +79,7 @@ import com.jmreader.ui.common.rememberToaster
 import com.jmreader.ui.theme.IosBlue
 
 import kotlinx.coroutines.launch
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ReaderScreen(
     repo: JmRepository,
@@ -613,11 +617,15 @@ fun ReaderScreen(
         }
 
         // 全屏沉浸时的迷你页码胶囊（右下角）
-        if (!uiVisible && images.isNotEmpty()) {
+        AnimatedVisibility(
+            visible = !uiVisible && images.isNotEmpty(),
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(120)),
+            modifier = Modifier.align(Alignment.BottomEnd),
+        ) {
             Row(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
+                    .windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility)
                     .padding(end = 12.dp, bottom = 10.dp)
                     .clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.52f))

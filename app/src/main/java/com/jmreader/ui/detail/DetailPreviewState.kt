@@ -7,6 +7,10 @@ import com.jmreader.core.runCatchingCancellable
 import com.jmreader.data.model.ComicRead
 import com.jmreader.data.model.PageImage
 import kotlin.random.Random
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 /** Retains selected pages and decoded thumbnails while the detail header is off screen. */
 internal class DetailPreviewState<T : Any>(val chapterId: Long) {
@@ -37,11 +41,16 @@ internal class DetailPreviewState<T : Any>(val chapterId: Long) {
             comic = data
             val picked = data.images.shuffled(Random(chapterId)).take(PREVIEW_COUNT).sortedBy { it.page }
             val ready = thumbs.associate { (page, image) -> page.page to image }.toMutableMap()
-            for (page in picked) {
-                if (page.page in ready) continue
-                val image = runCatchingCancellable { thumbnail(data, page) }.getOrNull() ?: continue
-                ready[page.page] = image
-                thumbs = picked.mapNotNull { selected -> ready[selected.page]?.let { selected to it } }
+            val gate = Semaphore(2)
+            coroutineScope {
+                for (page in picked.filterNot { it.page in ready }) launch {
+                    gate.withPermit {
+                        val image = runCatchingCancellable { thumbnail(data, page) }.getOrNull()
+                            ?: return@withPermit
+                        ready[page.page] = image
+                        thumbs = picked.mapNotNull { selected -> ready[selected.page]?.let { selected to it } }
+                    }
+                }
             }
             completed = picked.all { it.page in ready }
             failed = !completed

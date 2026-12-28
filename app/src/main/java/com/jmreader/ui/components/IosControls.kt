@@ -10,6 +10,8 @@ import androidx.compose.ui.layout.layout
 import kotlin.math.roundToInt
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.runtime.remember
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,6 +58,7 @@ import com.jmreader.ui.theme.IosLabelPrimary
 import com.jmreader.ui.theme.IosLabelSecondary
 import com.jmreader.ui.theme.IosRaised
 import com.jmreader.ui.theme.IosSearchBg
+import com.jmreader.ui.theme.MotionEaseOut
 val IosGreen = Color(0xFF34C759)
 
 /** iOS 风格胶囊筛选项（无边框、无打勾图标、紧凑圆润） */
@@ -103,7 +106,7 @@ fun IosSegmentedControl(
 ) {
     val position = animateFloatAsState(
         selectedIndex.toFloat(),
-        spring(dampingRatio = 0.82f, stiffness = 480f),
+        spring(dampingRatio = 0.88f, stiffness = 780f),
         label = "segmentPosition",
     )
     Box(
@@ -132,11 +135,19 @@ fun IosSegmentedControl(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             items.forEachIndexed { index, title ->
                 val selected = index == selectedIndex
+                val labelColor by animateColorAsState(
+                    targetValue = if (selected) IosLabelPrimary else IosLabelSecondary,
+                    animationSpec = tween(140, easing = MotionEaseOut),
+                    label = "segmentLabel",
+                )
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable { onSelect(index) }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { onSelect(index) }
                         .padding(vertical = 6.dp, horizontal = 4.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -144,7 +155,7 @@ fun IosSegmentedControl(
                         text = title,
                         fontSize = 13.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (selected) IosLabelPrimary else IosLabelSecondary,
+                        color = labelColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

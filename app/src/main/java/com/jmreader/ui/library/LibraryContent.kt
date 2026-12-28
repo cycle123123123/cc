@@ -1,5 +1,11 @@
 package com.jmreader.ui.library
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -61,6 +67,7 @@ import com.jmreader.ui.theme.IosHairline
 import com.jmreader.ui.theme.IosLabelPrimary
 import com.jmreader.ui.theme.IosLabelSecondary
 import com.jmreader.ui.theme.IosPink
+import com.jmreader.ui.theme.MotionEaseOut
 
 import kotlinx.coroutines.launch
 @Composable
@@ -275,8 +282,12 @@ internal fun LibraryContent(
                     }
                 }
 
-                if (searchOpen) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "searchBox", span = { GridItemSpan(maxLineSpan) }) {
+                    AnimatedVisibility(
+                        visible = searchOpen,
+                        enter = expandVertically(tween(180, easing = MotionEaseOut)) + fadeIn(tween(150)),
+                        exit = shrinkVertically(tween(150)) + fadeOut(tween(120)),
+                    ) {
                         OutlinedTextField(
                             value = query,
                             onValueChange = { query = it },

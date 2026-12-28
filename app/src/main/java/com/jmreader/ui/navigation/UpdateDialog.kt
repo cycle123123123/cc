@@ -1,5 +1,7 @@
 package com.jmreader.ui.navigation
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -9,13 +11,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 import com.jmreader.data.update.UpdateChecker
 import com.jmreader.data.update.UpdateInfo
 import com.jmreader.ui.common.rememberToaster
+import com.jmreader.ui.theme.MotionEaseOut
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -37,7 +43,18 @@ internal fun UpdateDialog(
 ) {
     val toast = rememberToaster()
 
+    val entrance = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        entrance.animateTo(1f, tween(180, easing = MotionEaseOut))
+    }
+
     AlertDialog(
+        modifier = Modifier.graphicsLayer {
+            val progress = entrance.value
+            alpha = progress
+            scaleX = 0.98f + 0.02f * progress
+            scaleY = scaleX
+        },
         onDismissRequest = { if (!updating) onDismiss() },
         title = { Text("發現新版本 v${info.version}") },
         text = {

@@ -1,6 +1,10 @@
 package com.jmreader.ui.navigation
 
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -14,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -21,37 +26,54 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
+import com.jmreader.ui.theme.IosFillGray
+import androidx.compose.ui.graphics.asImageBitmap
 
-internal val CoverEasing = CubicBezierEasing(0.22f, 0.82f, 0.24f, 1f)
+internal const val DETAIL_ENTER_MS = 380
+internal const val DETAIL_RETURN_MS = 290
+internal val CoverEasing = CubicBezierEasing(0.25f, 0.35f, 0.27f, 1f)
 
-internal class CoverSource {
+internal class CoverSource(val url: String, val session: Any?) {
     var coordinates: LayoutCoordinates? = null
+    var bitmap: Bitmap? = null
+
+    fun bounds(): Rect? {
+        val coordinates = coordinates?.takeIf { it.isAttached } ?: return null
+        val size = coordinates.size
+        val origin = coordinates.localToRoot(Offset.Zero)
+        val end = coordinates.localToRoot(Offset(size.width.toFloat(), size.height.toFloat()))
+        return Rect(origin, end).takeIf { !it.isEmpty && it.isFinite }
+    }
 }
 
-// 只在同步导航回调期间提供点击位置。同一作品可同时出现在多个分区。
+class CoverLaunch internal constructor(
+    private val source: CoverSource,
+    internal val origin: Rect,
+    private val bitmap: Bitmap?,
+) {
+    internal fun bitmapFor(url: String, session: Any?): Bitmap? =
+        bitmap?.takeIf { source.url == url && source.session === session }
+
+    internal fun returnBounds(): Rect? = source.bounds()
+}
+
 internal class CoverClicks {
-    var origin: Rect? = null
+    var launch: CoverLaunch? = null
         private set
 
     fun dispatch(source: CoverSource, open: () -> Unit) {
-        val coordinates = source.coordinates
+        val bounds = source.bounds()
+        launch = bounds?.let { CoverLaunch(source, it, source.bitmap) }
         try {
-            if (coordinates != null && coordinates.isAttached) {
-                val size = coordinates.size
-                val rect = Rect(coordinates.localToRoot(Offset.Zero),
-                    coordinates.localToRoot(Offset(size.width.toFloat(), size.height.toFloat())))
-                origin = rect.takeIf { !it.isEmpty && it.isFinite }
-            }
             open()
         } finally {
-            origin = null
+            launch = null
         }
     }
 }
 
 internal val LocalCoverClicks = compositionLocalOf { CoverClicks() }
-internal class CoverFlight(val origin: Rect, val progress: State<Float>)
+internal class CoverFlight(val origin: Rect, val bitmap: Bitmap?, val progress: State<Float>)
 internal val LocalCoverFlight = compositionLocalOf<CoverFlight?> { null }
 
 // 与详情页首项相同的内边距和尺寸。浮层放在列表外，避免被滚动容器裁切。
@@ -61,14 +83,11 @@ internal val DetailTopInset = 4.dp
 internal val DetailCardInset = 14.dp
 
 @Composable
-internal fun MovingCover(model: String, flight: CoverFlight, loading: Boolean) {
+internal fun MovingCover(flight: CoverFlight, loading: Boolean) {
     val moving = remember(flight.progress) { derivedStateOf { flight.progress.value < 1f } }
     if (!loading && !moving.value) return
     val anchor = remember { mutableStateOf<Offset?>(null) }
-    AsyncImage(
-        model = model,
-        contentDescription = null,
-        contentScale = ContentScale.Crop,
+    Box(
         modifier = Modifier
             .padding(start = DetailSideInset + DetailCardInset, top = DetailTopInset + DetailCardInset)
             .width(DetailCoverWidth)
@@ -77,18 +96,38 @@ internal fun MovingCover(model: String, flight: CoverFlight, loading: Boolean) {
             .graphicsLayer {
                 val target = anchor.value
                 val t = flight.progress.value
-                alpha = if (target == null) 0f else if (loading) 1f else ((1f - t) * 10f).coerceIn(0f, 1f)
-                if (target != null && size.width > 0f) {
-                    val start = flight.origin
-                    val scale = 1f + (start.width / size.width - 1f) * (1f - t)
+                alpha = if (target == null) 0f else if (loading) 1f else 1f - detailCoverReveal(t)
+                if (target != null && size.width > 0f && size.height > 0f) {
+                    val destination = Rect(target, Size(size.width, size.height))
+                    val frame = detailCoverFrame(flight.origin, destination, t)
                     transformOrigin = TransformOrigin(0f, 0f)
-                    translationX = (start.left - target.x) * (1f - t)
-                    translationY = (start.top - target.y) * (1f - t)
-                    scaleX = scale
-                    scaleY = scale
+                    translationX = frame.left - target.x
+                    translationY = frame.top - target.y
+                    scaleX = frame.width / size.width
+                    scaleY = frame.height / size.height
                     shape = RoundedCornerShape((10f + 2f * t).dp)
                     clip = true
                 }
-            },
+            }
+            .background(IosFillGray),
+    ) {
+        flight.bitmap?.let {
+            Image(it.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+        }
+    }
+}
+
+
+internal fun detailCoverReveal(progress: Float): Float =
+    ((progress - 0.80f) / 0.20f).coerceIn(0f, 1f)
+
+internal fun detailCoverFrame(origin: Rect, target: Rect, progress: Float): Rect {
+    val t = progress.coerceIn(0f, 1f)
+    fun interpolate(from: Float, to: Float) = from + (to - from) * t
+    return Rect(
+        interpolate(origin.left, target.left),
+        interpolate(origin.top, target.top),
+        interpolate(origin.right, target.right),
+        interpolate(origin.bottom, target.bottom),
     )
 }

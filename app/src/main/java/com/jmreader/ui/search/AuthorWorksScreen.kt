@@ -1,5 +1,7 @@
 package com.jmreader.ui.search
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,6 +27,7 @@ import com.jmreader.ui.components.loadWorkCategories
 import com.jmreader.ui.theme.IosBlue
 import com.jmreader.ui.theme.IosGroupedBg
 import com.jmreader.ui.theme.IosLabelSecondary
+import com.jmreader.ui.theme.MotionEaseOut
 
 import kotlinx.coroutines.launch
 @Composable
@@ -72,51 +75,59 @@ fun AuthorWorksScreen(
                 onSelect = { favorites.selected = it == 1 },
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
-            if (favorites.selected) {
-                AuthorFavoriteWorks(repo, authorName, favorites, onOpen)
-                return@Column
-            }
-            if (albums.isNotEmpty() || state.category.isNotBlank()) {
-                CategoryChips(
-                    categories = state.categories,
-                    selected = state.category,
-                    onSelect = { slug ->
-                        if (slug != state.category) {
-                            state.category = slug
-                            scope.launch { runSearch(currentParameters()) }
+            Crossfade(
+                targetState = favorites.selected,
+                animationSpec = tween(150, easing = MotionEaseOut),
+                label = "authorTab",
+            ) { showFavorites ->
+                if (showFavorites) {
+                    AuthorFavoriteWorks(repo, authorName, favorites, onOpen)
+                } else {
+                    Column(Modifier.fillMaxSize()) {
+                        if (albums.isNotEmpty() || state.category.isNotBlank()) {
+                            CategoryChips(
+                                categories = state.categories,
+                                selected = state.category,
+                                onSelect = { slug ->
+                                    if (slug != state.category) {
+                                        state.category = slug
+                                        scope.launch { runSearch(currentParameters()) }
+                                    }
+                                },
+                            )
+                            SortChips(
+                                selected = state.order,
+                                onSelect = { value ->
+                                    if (value != state.order) {
+                                        state.order = value
+                                        scope.launch { runSearch(currentParameters()) }
+                                    }
+                                },
+                            )
                         }
-                    },
-                )
-                SortChips(
-                    selected = state.order,
-                    onSelect = { value ->
-                        if (value != state.order) {
-                            state.order = value
-                            scope.launch { runSearch(currentParameters()) }
+                        Box(Modifier.fillMaxSize()) {
+                            when {
+                                paged.loading && albums.isEmpty() ->
+                                    CircularProgressIndicator(color = IosBlue, modifier = Modifier.align(Alignment.Center))
+
+                                paged.error != null && albums.isEmpty() -> ErrorState(
+                                    message = paged.error!!,
+                                    modifier = Modifier.align(Alignment.Center),
+                                    onRetry = {
+                                        scope.launch { runSearch(state.parametersForRetry() ?: currentParameters()) }
+                                    },
+                                )
+
+                                albums.isEmpty() -> Text(
+                                    text = "沒有找到作品",
+                                    color = IosLabelSecondary,
+                                    modifier = Modifier.align(Alignment.Center),
+                                )
+
+                                else -> AlbumQueryResults(repo, state, paged, onOpen, "共 ${paged.total} 部")
+                            }
                         }
-                    },
-                )
-            }
-            Box(Modifier.fillMaxSize()) {
-                when {
-                    paged.loading && albums.isEmpty() ->
-                        CircularProgressIndicator(color = IosBlue, modifier = Modifier.align(Alignment.Center))
-
-                    paged.error != null && albums.isEmpty() -> ErrorState(
-                        message = paged.error!!,
-                        modifier = Modifier.align(Alignment.Center),
-                        onRetry = {
-                            scope.launch { runSearch(state.parametersForRetry() ?: currentParameters()) }
-                        },
-                    )
-
-                    albums.isEmpty() -> Text(
-                        text = "沒有找到作品",
-                        color = IosLabelSecondary,
-                        modifier = Modifier.align(Alignment.Center),
-                    )
-
-                    else -> AlbumQueryResults(repo, state, paged, onOpen, "共 ${paged.total} 部")
+                    }
                 }
             }
         }

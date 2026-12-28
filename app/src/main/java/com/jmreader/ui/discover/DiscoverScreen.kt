@@ -1,5 +1,7 @@
 package com.jmreader.ui.discover
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -30,6 +32,7 @@ import com.jmreader.ui.components.IosSegmentedControl
 import com.jmreader.ui.theme.IosBlue
 import com.jmreader.ui.theme.IosGroupedBg
 import com.jmreader.ui.theme.IosLabelPrimary
+import com.jmreader.ui.theme.MotionEaseOut
 @Composable
 fun DiscoverScreen(
     repo: JmRepository,
@@ -77,12 +80,18 @@ fun DiscoverScreen(
             )
         }
 
-        when (tab) {
-            0 -> CategoryTab(repo, state.category, onOpen)
-            1 -> TagTab(repo, state.tag, onSearchTag)
-            2 -> WeekTab(repo, state.week, onOpen)
-            4 -> RankingTab(repo, state.ranking, onOpen)
-            else -> RecommendTab(repo, state.recommend, onOpen)
+        Crossfade(
+            targetState = tab,
+            animationSpec = tween(150, easing = MotionEaseOut),
+            label = "discoverTab",
+        ) { current ->
+            when (current) {
+                0 -> CategoryTab(repo, state.category, onOpen)
+                1 -> TagTab(repo, state.tag, onSearchTag)
+                2 -> WeekTab(repo, state.week, onOpen)
+                4 -> RankingTab(repo, state.ranking, onOpen)
+                else -> RecommendTab(repo, state.recommend, onOpen)
+            }
         }
     }
 }

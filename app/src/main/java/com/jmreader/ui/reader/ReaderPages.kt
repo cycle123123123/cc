@@ -2,6 +2,9 @@ package com.jmreader.ui.reader
 
 import android.graphics.Bitmap
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,10 +29,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +50,8 @@ import androidx.compose.ui.unit.sp
 
 import com.jmreader.data.page.PageStore
 import com.jmreader.ui.theme.IosBlue
+import com.jmreader.ui.theme.MotionEaseOut
+import kotlinx.coroutines.launch
 /**
  * 竖向条漫的一页。
  *
@@ -76,7 +81,7 @@ internal fun VerticalPage(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 240.dp)
+            .heightIn(min = 480.dp)
             .pointerInput(page) {
                 detectTapGestures(
                     onTap = { onTap() },
@@ -169,11 +174,12 @@ internal fun ZoomablePage(
     onZoomChanged: (Boolean) -> Unit,
     onLongPress: (Bitmap) -> Unit,
 ) {
-    var scale by remember(bitmap) { mutableFloatStateOf(1f) }
-    var offset by remember(bitmap) { mutableStateOf(Offset.Zero) }
+    val scope = rememberCoroutineScope()
+    val animScale = remember(bitmap) { Animatable(1f) }
+    val animOffset = remember(bitmap) { Animatable(Offset.Zero, Offset.VectorConverter) }
     var size by remember { mutableStateOf(IntSize.Zero) }
 
-    LaunchedEffect(scale) { onZoomChanged(scale > 1.01f) }
+    LaunchedEffect(animScale.value) { onZoomChanged(animScale.value > 1.01f) }
 
     Box(
         modifier = Modifier
@@ -186,12 +192,15 @@ internal fun ZoomablePage(
                     do {
                         val event = awaitPointerEvent()
                         if (event.changes.size >= 2) {
-                            val newScale = (scale * event.calculateZoom()).coerceIn(1f, 4f)
-                            scale = newScale
-                            offset = if (newScale <= 1f) {
+                            val newScale = (animScale.value * event.calculateZoom()).coerceIn(1f, 4f)
+                            val newOffset = if (newScale <= 1f) {
                                 Offset.Zero
                             } else {
-                                clampOffset(offset + event.calculatePan(), size, newScale)
+                                clampOffset(animOffset.value + event.calculatePan(), size, newScale)
+                            }
+                            scope.launch {
+                                animScale.snapTo(newScale)
+                                animOffset.snapTo(newOffset)
                             }
                             event.changes.forEach { it.consume() }
                         }
@@ -200,14 +209,13 @@ internal fun ZoomablePage(
             }
             .pointerInput(bitmap) {
                 detectTapGestures(
-                    onTap = { offset -> onTap(offset) },
+                    onTap = { tapOffset -> onTap(tapOffset) },
                     onDoubleTap = {
-                        if (scale > 1f) {
-                            scale = 1f
-                            offset = Offset.Zero
-                        } else {
-                            scale = 2.5f
-                        }
+                        val targetScale = if (animScale.value > 1f) 1f else 2.5f
+                        val spec = tween<Float>(220, easing = MotionEaseOut)
+                        val offsetSpec = tween<Offset>(220, easing = MotionEaseOut)
+                        scope.launch { animScale.animateTo(targetScale, spec) }
+                        scope.launch { animOffset.animateTo(Offset.Zero, offsetSpec) }
                     },
                     onLongPress = { onLongPress(bitmap) },
                 )
@@ -221,10 +229,10 @@ internal fun ZoomablePage(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    translationX = offset.x
-                    translationY = offset.y
+                    scaleX = animScale.value
+                    scaleY = animScale.value
+                    translationX = animOffset.value.x
+                    translationY = animOffset.value.y
                 },
         )
     }

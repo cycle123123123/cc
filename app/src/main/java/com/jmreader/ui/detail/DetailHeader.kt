@@ -2,6 +2,12 @@ package com.jmreader.ui.detail
 
 import android.graphics.Bitmap
 
+import androidx.compose.foundation.Image
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -48,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -80,10 +87,12 @@ import com.jmreader.ui.theme.IosLabelSecondary
 import com.jmreader.ui.theme.IosPink
 import com.jmreader.ui.theme.IosSeparator
 import com.jmreader.ui.theme.JmPalette
+import com.jmreader.ui.theme.MotionEaseOut
 
 import kotlinx.coroutines.launch
 
 import com.jmreader.ui.navigation.DetailCoverWidth
+import com.jmreader.ui.navigation.detailCoverReveal
 import com.jmreader.ui.navigation.DetailCardInset
 import androidx.compose.runtime.State
 import androidx.compose.ui.graphics.graphicsLayer
@@ -161,6 +170,7 @@ private fun DetailStatCell(top: String, value: String, sub: String, modifier: Mo
 @Composable
 internal fun Header(
     coverProgress: State<Float>?,
+    coverBitmap: Bitmap?,
     repo: JmRepository,
     album: AlbumDetail,
     isFavorite: Boolean,
@@ -190,23 +200,26 @@ internal fun Header(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        AsyncImage(
-            model = coverUrl,
-            contentDescription = album.name,
-            contentScale = ContentScale.Crop,
+        Box(
             modifier = Modifier
                 .width(DetailCoverWidth)
                 .aspectRatio(3f / 4f)
                 .graphicsLayer {
                     val progress = coverProgress?.value ?: 1f
-                    alpha = ((progress - 0.9f) * 10f).coerceIn(0f, 1f)
+                    alpha = detailCoverReveal(progress)
                 }
                 .shadow(4.dp, coverShape, clip = false)
                 .clip(coverShape)
                 .background(IosFillGray)
                 .border(0.5.dp, IosHairline, coverShape)
                 .clickable { showCoverViewer = true },
-        )
+        ) {
+            if (coverBitmap != null) {
+                Image(coverBitmap.asImageBitmap(), album.name, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+            } else {
+                AsyncImage(repo.coverUrl(album.id.toString(), tall = true), album.name, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+            }
+        }
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -307,10 +320,25 @@ internal fun Header(
                 }
 
                 // 收藏按钮
+                val favBg by animateColorAsState(
+                    if (isFavorite) IosBlueSoft else IosFillGray,
+                    tween(160, easing = MotionEaseOut),
+                    label = "favBg",
+                )
+                val favIconTint by animateColorAsState(
+                    if (isFavorite) IosBlue else IosLabelSecondary,
+                    tween(160, easing = MotionEaseOut),
+                    label = "favIconTint",
+                )
+                val favTextColor by animateColorAsState(
+                    if (isFavorite) IosBlue else IosLabelPrimary,
+                    tween(160, easing = MotionEaseOut),
+                    label = "favTextColor",
+                )
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(if (isFavorite) IosBlueSoft else IosFillGray)
+                        .background(favBg)
                         .clickable(onClick = onFavorite)
                         .height(34.dp)
                         .padding(horizontal = 12.dp),
@@ -321,29 +349,37 @@ internal fun Header(
                             Icons.Filled.Star,
                             contentDescription = "收藏",
                             modifier = Modifier.size(16.dp),
-                            tint = if (isFavorite) IosBlue else IosLabelSecondary,
+                            tint = favIconTint,
                         )
                         Text(
                             text = if (isFavorite) " 已藏" else " 收藏",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (isFavorite) IosBlue else IosLabelPrimary,
+                            color = favTextColor,
                         )
                     }
                 }
 
                 // 点赞按钮
+                val likeBg by animateColorAsState(
+                    when {
+                        !album.liked -> IosFillGray
+                        JmPalette.dark -> IosPink.copy(alpha = 0.18f)
+                        else -> Color(0xFFFFE5EA)
+                    },
+                    tween(160, easing = MotionEaseOut),
+                    label = "likeBg",
+                )
+                val likeTint by animateColorAsState(
+                    if (album.liked) IosPink else IosLabelSecondary,
+                    tween(160, easing = MotionEaseOut),
+                    label = "likeTint",
+                )
                 Box(
                     modifier = Modifier
                         .size(34.dp)
                         .clip(CircleShape)
-                        .background(
-                        when {
-                            !album.liked -> IosFillGray
-                            JmPalette.dark -> IosPink.copy(alpha = 0.18f)
-                            else -> Color(0xFFFFE5EA)
-                        },
-                    )
+                        .background(likeBg)
                         .clickable(onClick = onLike),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -351,7 +387,7 @@ internal fun Header(
                         Icons.Filled.ThumbUp,
                         contentDescription = "點讚",
                         modifier = Modifier.size(15.dp),
-                        tint = if (album.liked) IosPink else IosLabelSecondary,
+                        tint = likeTint,
                     )
                 }
     }
@@ -369,6 +405,7 @@ internal fun Header(
 @Composable
 internal fun DetailHeaderCard(
     coverProgress: State<Float>?,
+    coverBitmap: Bitmap?,
     repo: JmRepository,
     album: AlbumDetail,
     isFavorite: Boolean,
@@ -395,6 +432,7 @@ internal fun DetailHeaderCard(
     ) {
         Header(
             coverProgress = coverProgress,
+            coverBitmap = coverBitmap,
             repo = repo,
             album = album,
             isFavorite = isFavorite,
@@ -614,24 +652,30 @@ private fun CoverViewerDialog(
     ) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             when {
-                bitmap != null -> ZoomablePage(
-                    bitmap = bitmap!!,
-                    description = "作品封面",
-                    onTap = {},
-                    onZoomChanged = {},
-                    onLongPress = ::saveCover,
-                )
-
-                failed -> Text(
+                failed && bitmap == null -> Text(
                     text = "封面載入失敗",
                     color = Color.White.copy(alpha = 0.7f),
                     fontSize = 14.sp,
                     modifier = Modifier.align(Alignment.Center),
                 )
 
-                else -> CircularProgressIndicator(
+                bitmap == null -> CircularProgressIndicator(
                     color = Color.White,
                     modifier = Modifier.align(Alignment.Center),
+                )
+            }
+            AnimatedVisibility(
+                visible = bitmap != null,
+                enter = fadeIn(tween(160, easing = MotionEaseOut)),
+                exit = ExitTransition.None,
+            ) {
+                val bmp = bitmap ?: return@AnimatedVisibility
+                ZoomablePage(
+                    bitmap = bmp,
+                    description = "作品封面",
+                    onTap = { onDismiss() },
+                    onZoomChanged = {},
+                    onLongPress = ::saveCover,
                 )
             }
 
@@ -654,7 +698,12 @@ private fun CoverViewerDialog(
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.weight(1f),
                 )
-                bitmap?.let { bmp ->
+                AnimatedVisibility(
+                    visible = bitmap != null,
+                    enter = fadeIn(tween(160, easing = MotionEaseOut)),
+                    exit = ExitTransition.None,
+                ) {
+                    val bmp = bitmap ?: return@AnimatedVisibility
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)

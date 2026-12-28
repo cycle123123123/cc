@@ -6,16 +6,19 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -57,6 +60,7 @@ private val ReaderBlueSoft = Color(0x330A84FF)
 /**
  * 悬浮深色磨砂玻璃顶栏：与首页液态玻璃底栏呼应。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ReaderTopBar(
     title: String,
@@ -68,7 +72,7 @@ internal fun ReaderTopBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .statusBarsPadding()
+            .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
             .padding(horizontal = 16.dp, vertical = 8.dp)
             .height(48.dp)
             .shadow(12.dp, CircleShape, clip = false)
@@ -126,6 +130,7 @@ internal fun ReaderTopBar(
 /**
  * 悬浮深色玻璃控制舱底栏：上排上一话/进度条/下一话，下排 4 个圆角胶囊快捷按钮。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ReaderBottomBar(
     index: Int,
@@ -157,7 +162,7 @@ internal fun ReaderBottomBar(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility)
             .padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
         Column(

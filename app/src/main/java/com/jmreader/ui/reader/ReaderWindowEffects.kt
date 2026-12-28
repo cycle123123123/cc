@@ -8,6 +8,7 @@ import android.view.WindowManager
 import androidx.compose.runtime.compositionLocalOf
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 
 internal val LocalReaderWindowEffects = compositionLocalOf<ReaderWindowEffectsController?> { null }
 
@@ -144,6 +145,7 @@ internal class AndroidReaderSystemEffects(
     override fun setSystemBarsVisible(visible: Boolean) {
         val window = activity?.window ?: return
         val controller = WindowCompat.getInsetsController(window, view)
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         if (visible) controller.show(WindowInsetsCompat.Type.systemBars())
         else controller.hide(WindowInsetsCompat.Type.systemBars())
     }
