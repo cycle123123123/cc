@@ -25,12 +25,12 @@ internal fun overlayMotion(
             fadeIn(travel(160)) togetherWith fadeOut(travel(145))
 
         detail && forward ->
-            fadeIn(tween(210, delayMillis = 35, easing = MotionEaseOut)) togetherWith
+            fadeIn(tween(240, delayMillis = 30, easing = MotionEaseOut)) togetherWith
                 fadeOut(tween(DETAIL_ENTER_MS), targetAlpha = 1f)
 
         detail ->
             fadeIn(tween(DETAIL_RETURN_MS), initialAlpha = 1f) togetherWith
-                fadeOut(tween(200, easing = MotionEaseOut))
+                fadeOut(tween(220, easing = MotionEaseOut))
 
         forward ->
             slideInHorizontally(travel(duration)) { direction * it } togetherWith

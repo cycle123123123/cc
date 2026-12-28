@@ -24,6 +24,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -161,10 +163,31 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
         }
     }
 
+    val currentOverlay = overlays.lastOrNull()
+    val currentDepth = overlays.size
+    val layoutDirection = LocalLayoutDirection.current
+    val overlayOpen = overlays.isNotEmpty()
+    val detailBackdrop = (currentOverlay ?: movingDetail) is Screen.Detail
+    val rootRecede by animateFloatAsState(
+        targetValue = if (overlayOpen) 1f else 0f,
+        animationSpec = tween(if (overlayOpen) 340 else 280, easing = MotionEaseOut),
+        label = "rootRecede",
+    )
+
     Box(Modifier.fillMaxSize()) {
         Scaffold(
             bottomBar = {},
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            modifier = Modifier.graphicsLayer {
+                if (detailBackdrop) {
+                    val s = 1f - 0.04f * rootRecede
+                    scaleX = s
+                    scaleY = s
+                } else {
+                    val dir = if (layoutDirection == LayoutDirection.Rtl) 1f else -1f
+                    translationX = dir * size.width * 0.12f * rootRecede
+                }
+            },
         ) { padding ->
             RootTabPages(
                 motion = rootMotion,
@@ -220,9 +243,14 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
                 meBadge = pendingWatchCount > 0,
             )
         }
+        if (rootRecede > 0.001f) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = (if (detailBackdrop) 0.16f else 0.10f) * rootRecede)),
+            )
+        }
     }
-    val currentOverlay = overlays.lastOrNull()
-    val currentDepth = overlays.size
     val activity = LocalContext.current as? Activity
     val view = LocalView.current
     val readerEffects = remember(activity, view) {
@@ -246,7 +274,6 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
         onDispose { readerEffects.restore() }
     }
 
-    val layoutDirection = LocalLayoutDirection.current
     AnimatedContent(
         targetState = NavFrame(currentOverlay, currentDepth),
         modifier = Modifier.fillMaxSize(),
@@ -296,7 +323,7 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
                         val leaving = current !== currentOverlay
                         val flightOrigin = when {
                             movingDetail !== current -> null
-                            leaving -> cover?.returnBounds()
+                            leaving -> if (overlays.isEmpty()) cover?.origin else cover?.returnBounds()
                             else -> cover?.origin
                         }
                         val flight = if (flightOrigin != null) {

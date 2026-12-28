@@ -2,12 +2,34 @@ package com.jmreader.ui.detail
 
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import com.jmreader.ui.navigation.DetailCardInset
+import com.jmreader.ui.navigation.DetailCoverWidth
+import com.jmreader.ui.navigation.detailCoverReveal
+import com.jmreader.ui.theme.IosCardWhite
+import com.jmreader.ui.theme.IosFillGray
+import com.jmreader.ui.theme.IosHairline
+import androidx.compose.runtime.State
+import android.graphics.Bitmap
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.derivedStateOf
@@ -150,15 +172,26 @@ internal fun DetailScreen(
                 album == null -> DetailPhase.ERROR
                 else -> DetailPhase.READY
             }
+            val contentModifier = if (flight != null) {
+                Modifier.fillMaxSize().graphicsLayer {
+                    val t = flight.progress.value
+                    val s = 0.965f + 0.035f * t
+                    scaleX = s
+                    scaleY = s
+                    translationY = (1f - t) * 28.dp.toPx()
+                }
+            } else Modifier.fillMaxSize()
             Crossfade(
                 targetState = phase,
                 animationSpec = tween(180, easing = MotionEaseOut),
+                modifier = contentModifier,
                 label = "detailPhase",
             ) { currentPhase ->
                 when (currentPhase) {
-                    DetailPhase.LOADING -> Box(Modifier.fillMaxSize()) {
-                        CircularProgressIndicator(color = IosBlue, modifier = Modifier.align(Alignment.Center))
-                    }
+                    DetailPhase.LOADING -> DetailLoadingSkeleton(
+                        coverProgress = flight?.progress,
+                        coverBitmap = coverBitmap,
+                    )
 
                     DetailPhase.ERROR -> Box(Modifier.fillMaxSize()) {
                         ErrorState(
@@ -405,6 +438,83 @@ internal fun DetailScreen(
 }
 
 private enum class DetailPhase { LOADING, ERROR, READY }
+
+@Composable
+private fun DetailLoadingSkeleton(
+    coverProgress: State<Float>?,
+    coverBitmap: Bitmap?,
+) {
+    val cardShape = RoundedCornerShape(14.dp)
+    val coverShape = RoundedCornerShape(12.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(start = DetailSideInset, end = DetailSideInset, top = DetailTopInset),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(cardShape)
+                .background(IosCardWhite)
+                .border(0.5.dp, IosHairline, cardShape)
+                .padding(DetailCardInset),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(DetailCoverWidth)
+                        .aspectRatio(3f / 4f)
+                        .graphicsLayer {
+                            val progress = coverProgress?.value ?: 1f
+                            alpha = detailCoverReveal(progress)
+                        }
+                        .clip(coverShape)
+                        .background(IosFillGray)
+                        .border(0.5.dp, IosHairline, coverShape),
+                ) {
+                    if (coverBitmap != null) {
+                        Image(
+                            bitmap = coverBitmap.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.matchParentSize(),
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f).padding(top = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(Modifier.fillMaxWidth(0.92f).height(20.dp).clip(RoundedCornerShape(6.dp)).background(IosFillGray))
+                    Box(Modifier.fillMaxWidth(0.68f).height(20.dp).clip(RoundedCornerShape(6.dp)).background(IosFillGray))
+                    Box(Modifier.fillMaxWidth(0.45f).height(14.dp).clip(RoundedCornerShape(6.dp)).background(IosFillGray))
+                    Box(Modifier.fillMaxWidth(0.70f).height(12.dp).clip(RoundedCornerShape(6.dp)).background(IosFillGray))
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.width(96.dp).height(34.dp).clip(CircleShape).background(IosFillGray))
+                Box(Modifier.width(72.dp).height(34.dp).clip(CircleShape).background(IosFillGray))
+                Box(Modifier.width(34.dp).height(34.dp).clip(CircleShape).background(IosFillGray))
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                repeat(4) {
+                    Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(Modifier.width(32.dp).height(12.dp).clip(RoundedCornerShape(4.dp)).background(IosFillGray))
+                        Box(Modifier.width(42.dp).height(16.dp).clip(RoundedCornerShape(4.dp)).background(IosFillGray))
+                    }
+                }
+            }
+        }
+    }
+}
 
 private fun showEnqueueToast(toast: Toaster, result: EnqueueResult) {
     when (result) {

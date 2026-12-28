@@ -6,6 +6,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -53,9 +54,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import android.graphics.drawable.BitmapDrawable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -188,6 +195,8 @@ internal fun Header(
     val coverShape = RoundedCornerShape(12.dp)
     val coverUrl = repo.coverUrl(album.id.toString())
     var showCoverViewer by remember(album.id) { mutableStateOf(false) }
+    var coverBounds by remember(album.id) { mutableStateOf<Rect?>(null) }
+    var loadedCoverBitmap by remember(album.id) { mutableStateOf(coverBitmap) }
     // 只有記錄落在當前目錄裡（DetailScreen 已校驗）才進入續讀態
     val resuming = resumeChapter != null && onContinue != null
     val readLabel = when {
@@ -204,6 +213,9 @@ internal fun Header(
             modifier = Modifier
                 .width(DetailCoverWidth)
                 .aspectRatio(3f / 4f)
+                .onGloballyPositioned { coords ->
+                    if (coords.isAttached) coverBounds = coords.boundsInWindow()
+                }
                 .graphicsLayer {
                     val progress = coverProgress?.value ?: 1f
                     alpha = detailCoverReveal(progress)
@@ -217,7 +229,15 @@ internal fun Header(
             if (coverBitmap != null) {
                 Image(coverBitmap.asImageBitmap(), album.name, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
             } else {
-                AsyncImage(repo.coverUrl(album.id.toString(), tall = true), album.name, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+                AsyncImage(
+                    model = coverUrl,
+                    contentDescription = album.name,
+                    modifier = Modifier.matchParentSize(),
+                    contentScale = ContentScale.Crop,
+                    onSuccess = { result ->
+                        (result.result.drawable as? BitmapDrawable)?.bitmap?.let { loadedCoverBitmap = it }
+                    },
+                )
             }
         }
         Column(
@@ -396,6 +416,8 @@ internal fun Header(
         CoverViewerDialog(
             coverUrl = coverUrl,
             albumId = album.id,
+            originBounds = coverBounds,
+            placeholderBitmap = loadedCoverBitmap ?: coverBitmap,
             onDismiss = { showCoverViewer = false },
         )
     }
@@ -615,6 +637,8 @@ internal fun SameAuthorSection(
 private fun CoverViewerDialog(
     coverUrl: String,
     albumId: Long,
+    originBounds: Rect?,
+    placeholderBitmap: Bitmap?,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -622,6 +646,25 @@ private fun CoverViewerDialog(
     val scope = rememberCoroutineScope()
     var bitmap by remember(coverUrl) { mutableStateOf<Bitmap?>(null) }
     var failed by remember(coverUrl) { mutableStateOf(false) }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    val progress = remember { Animatable(0f) }
+    var closing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        progress.animateTo(1f, tween(VIEWER_OPEN_MS, easing = ViewerOpenEasing))
+    }
+
+    fun requestDismiss() {
+        if (closing) return
+        closing = true
+        scope.launch {
+            try {
+                progress.animateTo(0f, tween(VIEWER_CLOSE_MS, easing = ViewerCloseEasing))
+            } finally {
+                onDismiss()
+            }
+        }
+    }
 
     LaunchedEffect(coverUrl) {
         failed = false
@@ -647,35 +690,45 @@ private fun CoverViewerDialog(
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        onDismissRequest = ::requestDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
-            when {
-                failed && bitmap == null -> Text(
+        ConfigureEdgeToEdgeDialogWindow()
+        val p = progress.value
+        val activeBitmap = bitmap ?: placeholderBitmap
+        Box(
+            Modifier
+                .fillMaxSize()
+                .onSizeChanged { containerSize = it }
+                .background(Color.Black.copy(alpha = p)),
+        ) {
+            if (p < 0.999f) {
+                FlyingViewerImage(
+                    bitmap = activeBitmap,
+                    origin = originBounds,
+                    container = containerSize,
+                    progress = p,
+                    cornerRadiusDp = 12f,
+                )
+            } else if (activeBitmap != null) {
+                ZoomablePage(
+                    bitmap = activeBitmap,
+                    description = "作品封面",
+                    onTap = { requestDismiss() },
+                    onZoomChanged = {},
+                    onLongPress = ::saveCover,
+                )
+            } else if (failed) {
+                Text(
                     text = "封面載入失敗",
                     color = Color.White.copy(alpha = 0.7f),
                     fontSize = 14.sp,
                     modifier = Modifier.align(Alignment.Center),
                 )
-
-                bitmap == null -> CircularProgressIndicator(
+            } else {
+                CircularProgressIndicator(
                     color = Color.White,
                     modifier = Modifier.align(Alignment.Center),
-                )
-            }
-            AnimatedVisibility(
-                visible = bitmap != null,
-                enter = fadeIn(tween(160, easing = MotionEaseOut)),
-                exit = ExitTransition.None,
-            ) {
-                val bmp = bitmap ?: return@AnimatedVisibility
-                ZoomablePage(
-                    bitmap = bmp,
-                    description = "作品封面",
-                    onTap = { onDismiss() },
-                    onZoomChanged = {},
-                    onLongPress = ::saveCover,
                 )
             }
 
@@ -683,6 +736,10 @@ private fun CoverViewerDialog(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
+                    .graphicsLayer {
+                        alpha = ((p - 0.35f) / 0.65f).coerceIn(0f, 1f)
+                        translationY = -(1f - p) * 24f
+                    }
                     .statusBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
                     .clip(CircleShape)
@@ -699,11 +756,11 @@ private fun CoverViewerDialog(
                     modifier = Modifier.weight(1f),
                 )
                 AnimatedVisibility(
-                    visible = bitmap != null,
+                    visible = activeBitmap != null,
                     enter = fadeIn(tween(160, easing = MotionEaseOut)),
                     exit = ExitTransition.None,
                 ) {
-                    val bmp = bitmap ?: return@AnimatedVisibility
+                    val bmp = activeBitmap ?: return@AnimatedVisibility
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
@@ -719,7 +776,7 @@ private fun CoverViewerDialog(
                         )
                     }
                 }
-                IconButton(onClick = onDismiss) {
+                IconButton(onClick = ::requestDismiss) {
                     Icon(Icons.Filled.Close, contentDescription = "關閉", tint = Color.White)
                 }
             }

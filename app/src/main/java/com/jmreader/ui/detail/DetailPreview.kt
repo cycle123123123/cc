@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.Image
@@ -41,9 +42,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -72,6 +79,7 @@ internal fun PreviewStrip(
 ) {
     val chapterId = state.chapterId
     val thumbs = state.thumbs
+    val slotBounds = remember(state) { mutableStateMapOf<Int, Rect>() }
     var viewer by remember(state) { mutableStateOf<Pair<List<PageImage>, Int>?>(null) }
     val scope = rememberCoroutineScope()
 
@@ -106,6 +114,9 @@ internal fun PreviewStrip(
                     Modifier
                         .weight(1f)
                         .height(124.dp)
+                        .onGloballyPositioned { coords ->
+                            if (coords.isAttached) slotBounds[index] = coords.boundsInWindow()
+                        }
                         .clip(shape)
                         .background(IosFillGray),
                 ) {
@@ -133,6 +144,9 @@ internal fun PreviewStrip(
     val data = state.comic
     val selection = viewer
     if (data != null && selection != null) {
+        val initialThumbs = remember(selection.first, thumbs) {
+            thumbs.associate { (page, bmp) -> page.page to bmp }
+        }
         PreviewViewer(
             repo = repo,
             albumId = albumId,
@@ -140,6 +154,8 @@ internal fun PreviewStrip(
             scrambleId = data.scrambleId,
             pages = selection.first,
             initialIndex = selection.second,
+            initialThumbs = initialThumbs,
+            originBoundsForIndex = { idx -> slotBounds[idx] },
             onDismiss = { viewer = null },
         )
     }
@@ -154,6 +170,8 @@ internal fun PreviewViewer(
     scrambleId: Long,
     pages: List<PageImage>,
     initialIndex: Int,
+    initialThumbs: Map<Int, Bitmap> = emptyMap(),
+    originBoundsForIndex: (Int) -> Rect? = { null },
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -162,13 +180,34 @@ internal fun PreviewViewer(
     val screenWidth = remember { context.resources.displayMetrics.widthPixels }
     val loadedBitmaps = remember { mutableStateMapOf<Int, Bitmap>() }
     var zoomed by remember { mutableStateOf(false) }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    val progress = remember { Animatable(0f) }
+    var closing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        progress.animateTo(1f, tween(VIEWER_OPEN_MS, easing = ViewerOpenEasing))
+    }
+
+    fun requestDismiss() {
+        if (closing) return
+        closing = true
+        scope.launch {
+            try {
+                progress.animateTo(0f, tween(VIEWER_CLOSE_MS, easing = ViewerCloseEasing))
+            } finally {
+                onDismiss()
+            }
+        }
+    }
 
     Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        onDismissRequest = ::requestDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        ConfigureEdgeToEdgeDialogWindow()
         val pager = rememberPagerState(initialPage = initialIndex, pageCount = { pages.size })
         val currentPage = pages.getOrNull(pager.currentPage)
+        val p = progress.value
 
         fun saveCurrent(bmp: Bitmap?, pageNumber: Int) {
             if (bmp == null) return
@@ -183,52 +222,68 @@ internal fun PreviewViewer(
             }
         }
 
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
-            HorizontalPager(
-                state = pager,
-                userScrollEnabled = !zoomed,
-                modifier = Modifier.fillMaxSize(),
-            ) { pageIndex ->
-                val page = pages[pageIndex]
-                var failed by remember(page.page) { mutableStateOf(false) }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .onSizeChanged { containerSize = it }
+                .background(Color.Black.copy(alpha = p)),
+        ) {
+            if (p < 0.999f) {
+                val currentBmp = currentPage?.let { loadedBitmaps[it.page] ?: initialThumbs[it.page] }
+                FlyingViewerImage(
+                    bitmap = currentBmp,
+                    origin = originBoundsForIndex(pager.currentPage),
+                    container = containerSize,
+                    progress = p,
+                    cornerRadiusDp = 10f,
+                )
+            } else {
+                HorizontalPager(
+                    state = pager,
+                    userScrollEnabled = !zoomed,
+                    modifier = Modifier.fillMaxSize(),
+                ) { pageIndex ->
+                    val page = pages[pageIndex]
+                    var failed by remember(page.page) { mutableStateOf(false) }
 
-                LaunchedEffect(page.page, failed) {
-                    if (failed || loadedBitmaps[page.page] != null) return@LaunchedEffect
-                    val loaded = runCatchingCancellable {
-                        repo.loadPage(
-                            cid = chapterId,
-                            page = page.page,
-                            url = page.image,
-                            aid = albumId,
-                            scrambleId = scrambleId,
-                            targetWidth = screenWidth,
-                        )
-                    }.getOrNull()
-                    if (loaded != null) loadedBitmaps[page.page] = loaded else failed = true
-                }
-
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    val image = loadedBitmaps[page.page]
-                    when {
-                        failed && image == null -> TextButton(onClick = { failed = false }) {
-                            Text("圖片載入失敗，點擊重試", color = Color.White)
-                        }
-
-                        image == null -> CircularProgressIndicator(color = Color.White)
+                    LaunchedEffect(page.page, failed) {
+                        if (failed || loadedBitmaps[page.page] != null) return@LaunchedEffect
+                        val loaded = runCatchingCancellable {
+                            repo.loadPage(
+                                cid = chapterId,
+                                page = page.page,
+                                url = page.image,
+                                aid = albumId,
+                                scrambleId = scrambleId,
+                                targetWidth = screenWidth,
+                            )
+                        }.getOrNull()
+                        if (loaded != null) loadedBitmaps[page.page] = loaded else failed = true
                     }
-                    AnimatedVisibility(
-                        visible = image != null,
-                        enter = fadeIn(tween(160, easing = MotionEaseOut)),
-                        exit = ExitTransition.None,
-                    ) {
-                        val ready = image ?: return@AnimatedVisibility
-                        ZoomablePage(
-                            bitmap = ready,
-                            description = "第 ${page.page} 頁",
-                            onTap = {},
-                            onZoomChanged = { zoomed = it },
-                            onLongPress = { bmp -> saveCurrent(bmp, page.page) },
-                        )
+
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        val image = loadedBitmaps[page.page] ?: initialThumbs[page.page]
+                        when {
+                            failed && image == null -> TextButton(onClick = { failed = false }) {
+                                Text("圖片載入失敗，點擊重試", color = Color.White)
+                            }
+
+                            image == null -> CircularProgressIndicator(color = Color.White)
+                        }
+                        AnimatedVisibility(
+                            visible = image != null,
+                            enter = fadeIn(tween(160, easing = MotionEaseOut)),
+                            exit = ExitTransition.None,
+                        ) {
+                            val ready = image ?: return@AnimatedVisibility
+                            ZoomablePage(
+                                bitmap = ready,
+                                description = "第 ${page.page} 頁",
+                                onTap = { requestDismiss() },
+                                onZoomChanged = { zoomed = it },
+                                onLongPress = { bmp -> saveCurrent(bmp, page.page) },
+                            )
+                        }
                     }
                 }
             }
@@ -237,6 +292,10 @@ internal fun PreviewViewer(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
+                    .graphicsLayer {
+                        alpha = ((p - 0.35f) / 0.65f).coerceIn(0f, 1f)
+                        translationY = -(1f - p) * 24f
+                    }
                     .statusBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
                     .clip(CircleShape)
@@ -270,7 +329,7 @@ internal fun PreviewViewer(
                         Text("保存", color = Color(0xFF0A84FF), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
-                IconButton(onClick = onDismiss) {
+                IconButton(onClick = ::requestDismiss) {
                     Icon(Icons.Filled.Close, contentDescription = "關閉", tint = Color.White)
                 }
             }

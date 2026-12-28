@@ -89,7 +89,7 @@ fun AlbumCard(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale = animateFloatAsState(
-        if (pressed) 0.98f else 1f,
+        if (pressed) 0.96f else 1f,
         animationSpec = pressMotion(pressed),
         label = "coverPress",
     )

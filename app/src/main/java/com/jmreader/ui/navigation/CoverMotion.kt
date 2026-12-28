@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -28,10 +29,12 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.dp
 import com.jmreader.ui.theme.IosFillGray
 import androidx.compose.ui.graphics.asImageBitmap
+import kotlin.math.PI
+import kotlin.math.sin
 
-internal const val DETAIL_ENTER_MS = 380
-internal const val DETAIL_RETURN_MS = 290
-internal val CoverEasing = CubicBezierEasing(0.25f, 0.35f, 0.27f, 1f)
+internal const val DETAIL_ENTER_MS = 400
+internal const val DETAIL_RETURN_MS = 320
+internal val CoverEasing = CubicBezierEasing(0.20f, 0.90f, 0.25f, 1f)
 
 internal class CoverSource(val url: String, val session: Any?) {
     var coordinates: LayoutCoordinates? = null
@@ -96,16 +99,20 @@ internal fun MovingCover(flight: CoverFlight, loading: Boolean) {
             .graphicsLayer {
                 val target = anchor.value
                 val t = flight.progress.value
-                alpha = if (target == null) 0f else if (loading) 1f else 1f - detailCoverReveal(t)
+                alpha = if (target == null) 0f else 1f - detailCoverReveal(t)
                 if (target != null && size.width > 0f && size.height > 0f) {
                     val destination = Rect(target, Size(size.width, size.height))
                     val frame = detailCoverFrame(flight.origin, destination, t)
+                    val lift = sin(PI * t.coerceIn(0f, 1f)).toFloat().coerceAtLeast(0f)
                     transformOrigin = TransformOrigin(0f, 0f)
                     translationX = frame.left - target.x
                     translationY = frame.top - target.y
                     scaleX = frame.width / size.width
                     scaleY = frame.height / size.height
                     shape = RoundedCornerShape((10f + 2f * t).dp)
+                    shadowElevation = (2f + 16f * lift).dp.toPx()
+                    ambientShadowColor = Color.Black.copy(alpha = 0.22f)
+                    spotShadowColor = Color.Black.copy(alpha = 0.28f)
                     clip = true
                 }
             }
