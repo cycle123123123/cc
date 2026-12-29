@@ -46,7 +46,7 @@ gradle :app:assembleRelease   # R8 开启；产物 app/build/outputs/apk/release
 ```
 
 - 本机用系统 `gradle`（8.9）比 `gradlew.bat` 快；包名 `com.jmreader`，`minSdk 24` / `targetSdk 35`。
-- 单元测试规模：48 个测试套件 / 378 个 JVM 用例（以 `app/build/test-results/testDebugUnitTest/TEST-*.xml` 为准）。
+- 单元测试规模：53 个测试套件 / 411 个 JVM 用例（以 `app/build/test-results/testDebugUnitTest/TEST-*.xml` 为准）。
 
 ## 安装与调试
 
@@ -68,7 +68,7 @@ gradle :app:assembleRelease   # R8 开启；产物 app/build/outputs/apk/release
 
 ## 架构与协议速查
 
-- **分层**：`app/`（单 Activity + `AppContainer`）→ `core/`（纯 JVM + `ImageDescrambler`）→ `data/`（`JmRepository` 门面、`net/`、`page/`、`local/`、`download/`、`update/`、`model/`）→ `ui/`（每屏独立子目录）。没有 ViewModel 和 DI 框架。
+- **分层**：`app/`（单 Activity + `AppContainer`）→ `core/`（纯 JVM + `ImageDescrambler`）→ `data/`（`JmRepository` 门面、`net/`、`page/`、`local/`、`download/`、`update/`、`model/`）→ `ui/`（每屏独立子目录）。仅导航恢复使用 Activity 级 ViewModel，无 DI 框架。
 - **状态与刷新**：`HomeState` / `DiscoverState` / `LibraryState` 挂在 `AppRoot` 保活；`RootTab` 通过 `isSelected` / `isActive` 门控仅活跃 tab 触发刷新；列表切回按 `RefreshPolicy` TTL 静默刷新。
 - **动效**：全局 edge-to-edge（`MainActivity` + `Theme.kt`）；阅读器用 `statusBarsIgnoringVisibility` / `navigationBarsIgnoringVisibility` 防跳动；全屏看图统一走 `FullscreenViewerMotion` 共享边界展开/收回。
 - **协议（`v2.1.15`）**：集中定义在 `core/JmConfig.kt`；`Token=md5(ts+"185Hcomic3PAPP7R")`、`Tokenparam="{ts},2.1.15"`；响应 AES-ECB 解密；`IMAGE_SHARDS` 当前包含 9 个可用图源域名（`IMAGE_SHARD_AUTO = 0`、`IMAGE_SHARD_BEST = -1`）。

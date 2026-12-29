@@ -39,7 +39,6 @@ import com.jmreader.ui.navigation.DetailSideInset
 import com.jmreader.ui.navigation.DetailTopInset
 import com.jmreader.ui.navigation.LocalCoverFlight
 import com.jmreader.ui.navigation.MovingCover
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -289,9 +288,9 @@ internal fun DetailScreen(
                                 album = album,
                                 onOpenAuthor = onOpenAuthor,
                                 onSearchTag = onSearchTag,
-                                onBlockTag = { tag ->
-                                    state.blockTag(tag)
-                                    toast("已屏蔽標籤：#$tag")
+                                onAddTagKeyword = { tag ->
+                                    state.addTagKeyword(tag)
+                                    toast("已新增屏蔽關鍵字：$tag（僅比對列表資料）")
                                 },
                             )
                         }

@@ -1,5 +1,9 @@
 package com.jmreader.ui.reader
 
+import com.jmreader.data.model.ChapterEntry
+import com.jmreader.data.model.ComicRead
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.lazy.LazyListState
 import android.graphics.Bitmap
 import android.os.SystemClock
 
@@ -37,7 +41,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -109,7 +112,7 @@ fun ReaderScreen(
     // 由 ReaderSessionState.current 保證不會把上一話的圖/頁碼串到新的一話。
     val session = remember(cid) { ReaderSessionState(albumId, cid, container) }
     // 目錄按 albumId 保活：切下一話時 cid 變了但目錄不能丟
-    var retry by remember(cid) { mutableStateOf(0) }
+    var retry by remember(cid) { mutableIntStateOf(0) }
     var uiVisible by remember { mutableStateOf(true) }
     var zoomed by remember { mutableStateOf(false) }
     // 条漫整体缩放：1f..3f，切话/切模式归位
@@ -117,11 +120,11 @@ fun ReaderScreen(
     var vOffsetX by remember(cid) { mutableFloatStateOf(0f) }
     var viewportWidth by remember { mutableIntStateOf(0) }
     var saveTarget by remember { mutableStateOf<Pair<Bitmap, Int>?>(null) }
-    var shard by remember { mutableStateOf(repo.imageShard) }
-    // 底欄「圖源」用单独的状态，让菜单贴着底栏弹出，而不是跑到屏幕右上角
+    var shard by remember { mutableIntStateOf(repo.imageShard) }
+    // 上下工具列共用圖源選擇面板。
     var bottomSourceMenu by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
-    var brightness by remember { mutableStateOf(readerPrefs.brightness) }
+    var brightness by remember { mutableFloatStateOf(readerPrefs.brightness) }
     var animate by remember { mutableStateOf(readerPrefs.animate) }
     var rtl by remember { mutableStateOf(readerPrefs.rtl) }
     var tapWhenZoomed by remember { mutableStateOf(readerPrefs.tapWhenZoomed) }
@@ -379,51 +382,8 @@ fun ReaderScreen(
         }
     }
 
-    // 预取当前页和后 3 页（首次打开时就是 1-4 页）
-    LaunchedEffect(currentIndex, data, mode, cid, store, isActive) {
-        if (!isActive) return@LaunchedEffect
-        val comic = data ?: return@LaunchedEffect
-        if (comic.images.isEmpty()) return@LaunchedEffect
-        if (currentIndex !in comic.images.indices) return@LaunchedEffect
-        val next = comic.images.subList(currentIndex, minOf(comic.images.size, currentIndex + 4)).map { it.image to it.page }
-        store?.prefetch(next)
-    }
-
-    // 首次进入阅读器时后台测一次图源，之后 24 小时内不再测
-    LaunchedEffect(data?.images?.firstOrNull()?.image) {
-        val sample = data?.images?.firstOrNull()?.image ?: return@LaunchedEffect
-        runCatchingCancellable { repo.maybeAutoBenchmarkImageHost(sample) }
-    }
-
-    // 快看到末尾时预取下一话的前 3 页：以当前话与候选 nextCid 为稳定 key，
-    // 留在末三页时不因翻页取消重启，离开窗口取消，完成后才标记以便未完成时重试。
-    val prefetchedChapters = remember(cid, shard) { mutableSetOf<Long>() }
-    val nextPrefetchCid = nextChapterToPrefetch(
-        cid = cid,
-        pageCount = images.size,
-        currentIndex = currentIndex,
-        chapters = chapters,
-    )
-    LaunchedEffect(cid, nextPrefetchCid, shard, isActive) {
-        if (!isActive) return@LaunchedEffect
-        val nextCid = nextPrefetchCid ?: return@LaunchedEffect
-        runChapterPrefetch(nextCid, prefetchedChapters) { check(repo.prefetchChapter(it)) }
-    }
-
-    // 音量键翻页：仅当前活动章节订阅，避免切话动画期间旧章节消费事件
-    LaunchedEffect(isActive, mode, cid, data?.id) {
-        if (!isActive) return@LaunchedEffect
-        ReaderKeyBus.events.collect { keyCode ->
-            if (!currentIsActive) return@collect
-            val total = data?.images?.size ?: return@collect
-            if (total == 0 || !pageState.positionReady) return@collect
-            val step = if (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN) 1 else -1
-            val now = pageState.currentPage
-            val target = ReaderGeometry.stepPage(now, step, total)
-            if (mode == ReaderMode.VERTICAL) listState.animateScrollToItem(target)
-            else pagerState.animateScrollToPage(target)
-        }
-    }
+    ReaderPrefetch(repo, cid, data, chapters, currentIndex, mode, store, shard, isActive)
+    ReaderVolumeKeys(session, pageState, listState, pagerState, isActive)
 
     // 竖向缩放与统一的「zoomed」状态保持一致（横向由页面自己回调）
     LaunchedEffect(mode, vScale) {
@@ -780,3 +740,75 @@ private fun VerticalNextChapterFooter(
     }
 }
 
+
+@Composable
+private fun ReaderPrefetch(
+    repo: JmRepository,
+    cid: Long,
+    data: ComicRead?,
+    chapters: List<ChapterEntry>,
+    currentIndex: Int,
+    mode: ReaderMode,
+    store: PageStore?,
+    shard: Int,
+    isActive: Boolean,
+) {
+    // 预取当前页和后 3 页（首次打开时就是 1-4 页）
+    LaunchedEffect(currentIndex, data, mode, cid, store, isActive) {
+        if (!isActive) return@LaunchedEffect
+        val comic = data ?: return@LaunchedEffect
+        if (comic.images.isEmpty()) return@LaunchedEffect
+        if (currentIndex !in comic.images.indices) return@LaunchedEffect
+        val next = comic.images.subList(currentIndex, minOf(comic.images.size, currentIndex + 4)).map { it.image to it.page }
+        store?.prefetch(next)
+    }
+
+    // 首次进入阅读器时后台测一次图源，之后 24 小时内不再测
+    LaunchedEffect(data?.images?.firstOrNull()?.image, isActive) {
+        if (!isActive) return@LaunchedEffect
+        val sample = data?.images?.firstOrNull()?.image ?: return@LaunchedEffect
+        runCatchingCancellable { repo.maybeAutoBenchmarkImageHost(sample) }
+    }
+
+    // 快看到末尾时预取下一话的前 3 页：以当前话与候选 nextCid 为稳定 key，
+    // 留在末三页时不因翻页取消重启，离开窗口取消，完成后才标记以便未完成时重试。
+    val prefetchedChapters = remember(cid, shard) { mutableSetOf<Long>() }
+    val nextPrefetchCid = nextChapterToPrefetch(
+        cid = cid,
+        pageCount = data?.images?.size ?: 0,
+        currentIndex = currentIndex,
+        chapters = chapters,
+    )
+    LaunchedEffect(cid, nextPrefetchCid, shard, isActive) {
+        if (!isActive) return@LaunchedEffect
+        val nextCid = nextPrefetchCid ?: return@LaunchedEffect
+        runChapterPrefetch(nextCid, prefetchedChapters) { check(repo.prefetchChapter(it)) }
+    }
+}
+
+@Composable
+private fun ReaderVolumeKeys(
+    session: ReaderSessionState,
+    pageState: ReaderPageState,
+    listState: LazyListState,
+    pagerState: PagerState,
+    isActive: Boolean,
+) {
+    val currentIsActive by rememberUpdatedState(isActive)
+    val mode = pageState.mode
+    val cid = session.cid
+    // 音量键翻页：仅当前活动章节订阅，避免切话动画期间旧章节消费事件
+    LaunchedEffect(isActive, mode, cid, session.current?.id) {
+        if (!isActive) return@LaunchedEffect
+        ReaderKeyBus.events.collect { keyCode ->
+            if (!currentIsActive) return@collect
+            val total = session.current?.images?.size ?: return@collect
+            if (total == 0 || !pageState.positionReady) return@collect
+            val step = if (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN) 1 else -1
+            val now = pageState.currentPage
+            val target = ReaderGeometry.stepPage(now, step, total)
+            if (mode == ReaderMode.VERTICAL) listState.animateScrollToItem(target)
+            else pagerState.animateScrollToPage(target)
+        }
+    }
+}

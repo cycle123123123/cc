@@ -2,6 +2,8 @@ package com.jmreader.data.model
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 @Serializable
@@ -18,7 +20,14 @@ data class AlbumBrief(
     @SerialName("update_at") val updateAt: Long = 0,
     val category: Named? = null,
     val localAuthors: List<String> = emptyList(),
-)
+    @SerialName("tags") private val rawTags: JsonElement = JsonNull,
+) {
+    // 列表通常缺少 tags。只消费明确下发的字符串数组，兼容空值和非标准占位。
+    val listTags: List<String>
+        get() = (rawTags as? JsonArray)?.mapNotNull {
+            (it as? JsonPrimitive)?.takeIf { tag -> tag.isString }?.content
+        }.orEmpty()
+}
 
 @Serializable
 data class AlbumDetail(

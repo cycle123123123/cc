@@ -1,6 +1,5 @@
 package com.jmreader.data.net
 
-import com.jmreader.data.JmRepository
 import com.jmreader.data.model.AlbumBrief
 import com.jmreader.data.model.ForumPage
 import com.jmreader.data.model.PromoteSection

@@ -148,7 +148,6 @@ fun AlbumGrid(
                 onLongClick = onLongClick?.let { callback -> { callback(album) } },
                 badge = if (showMeta) metaBadge(meta) else null,
                 topBadge = ranks[id]?.let { "#$it" } ?: if (showTopBadge) metaTopBadge(meta) else null,
-                onVisible = null,
                 compact = compact,
             )
         }

@@ -9,7 +9,6 @@ import java.util.concurrent.TimeUnit
 import com.jmreader.core.JmConfig
 import com.jmreader.core.JmCrypto
 import com.jmreader.core.awaitResponse
-import com.jmreader.data.JmRepository
 import com.jmreader.data.model.AppSetting
 import com.jmreader.data.model.JmException
 

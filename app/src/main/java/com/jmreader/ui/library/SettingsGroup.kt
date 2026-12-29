@@ -346,7 +346,7 @@ private fun BackupActionSheet(
                 modifier = Modifier.padding(start = 4.dp),
             )
             Text(
-                text = "僅包含本機閱讀歷史、屏蔽規則、閱讀統計、搜索歷史、閱讀進度與書籤；不含帳號或 Cookie。",
+                text = "僅包含本機閱讀歷史、屏蔽規則、閱讀統計、搜尋歷史、閱讀進度與書籤；不含帳號或 Cookie。",
                 fontSize = 12.sp,
                 color = IosLabelSecondary,
                 lineHeight = 17.sp,

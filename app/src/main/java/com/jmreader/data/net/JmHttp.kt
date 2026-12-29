@@ -146,7 +146,7 @@ private suspend fun okhttp3.Call.awaitNetwork(): okhttp3.Response =
         awaitResponse()
     } catch (e: java.io.IOException) {
         currentCoroutineContext().ensureActive()
-        throw JmException.Network(e.message ?: "網絡不可用", e)
+        throw JmException.Network(e.message ?: "網路不可用", e)
     }
 
 internal class AuthHeaders(val jwt: String? = null, val session: String? = null)

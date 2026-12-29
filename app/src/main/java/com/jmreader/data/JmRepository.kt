@@ -125,8 +125,6 @@ class JmRepository(context: Context) {
         downloaded = { cid, page -> DownloadRepository.of(appContext).readablePage(cid, page.page, page.image) != null },
     )
 
-    val imgBase: String get() = hosts.imgBase
-
     // ------------------------------------------------------------ 浏览
 
     suspend fun latest(page: Int): List<AlbumBrief> = catalog.latest(page)
@@ -150,7 +148,7 @@ class JmRepository(context: Context) {
 
     suspend fun categories(): CategoryResponse = catalog.categories()
 
-    /** 分类浏览：c = 分类 slug，o = 排序（""/mv/mp/tf/old），page 从 1 开始。 */
+    /** 分类浏览：c = 分类 slug，o = 排序（""/mv/mv_m/mv_w/mv_t/mp/tf/old），page 从 1 开始。 */
     suspend fun categoryList(slug: String, order: String, page: Int): SearchPage = catalog.categoryList(slug, order, page)
 
     /** /setting 里的版本信息，用于协议更新提示。缓存 10 分钟。 */
@@ -234,14 +232,12 @@ class JmRepository(context: Context) {
 
     // ------------------------------------------------------------ 图源
 
-    /** 图源：0 = 跟随接口返回，1..4 = 指定 CDN host，5 = 测速最优。 */
+    /** 图源：0 = 自动，1..N = 手选 CDN，-1 = 测速最优。 */
     var imageShard: Int
         get() = imageHosts.imageShard
         set(value) {
             imageHosts.imageShard = value
         }
-
-    val autoImageHost: String get() = imageHosts.autoImageHost
 
     /**
      * 首次进阅读器时后台自动测一次图源，之后 24 小时内不再测。
@@ -250,8 +246,8 @@ class JmRepository(context: Context) {
     suspend fun maybeAutoBenchmarkImageHost(sampleUrl: String) = imageHosts.maybeAutoBenchmark(sampleUrl)
 
     /**
-     * 对 4 个 CDN host 并发 HEAD 测速，选最快的并切到「测速最优」。
-     * @return (图源序号 1..4, 耗时毫秒)，全部失败返回 null
+     * 对候选 CDN host 并发 HEAD 测速，选最快的并切到「测速最优」。
+     * @return (图源序号 1..N, 耗时毫秒)，全部失败返回 null
      */
     suspend fun benchmarkImageHosts(sampleUrl: String): Pair<Int, Long>? =
         imageHosts.benchmarkImageHosts(sampleUrl)

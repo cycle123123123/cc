@@ -22,6 +22,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ContentFilterTest {
+    @Test fun listKeywordsOnlyUseSuppliedTextTags() {
+        val json = kotlinx.serialization.json.Json
+        val rules = BlockRules(keywords = listOf("TagName"))
+        fun matches(raw: String) = ContentFilter.matches(json.decodeFromString(AlbumBrief.serializer(), raw), rules)
+        assertTrue(matches("""{"tags":["other","tagname"]}"""))
+        assertFalse(matches("""{}"""))
+        assertFalse(matches("""{"tags":null}"""))
+        assertFalse(matches("""{"tags":[{"name":"TagName"},0,null]}"""))
+        assertTrue(matches("""{"name":"TagName","tags":false}"""))
+    }
+
 
     private fun matcher(
         keywords: List<String> = emptyList(),

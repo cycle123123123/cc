@@ -87,7 +87,7 @@ fun LibraryScreen(
         }
     }
     var showCacheDialog by remember { mutableStateOf(false) }
-    var cacheBytes by remember { mutableStateOf(0L) }
+    var cacheBytes by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
     var clearing by remember { mutableStateOf(false) }
     var showLoginDialog by remember { mutableStateOf(false) }
 

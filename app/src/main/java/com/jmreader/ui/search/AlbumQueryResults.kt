@@ -23,7 +23,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun rememberAlbumQueryPager(state: AlbumQueryState): PagedList<AlbumBrief> =
     state.paged ?: remember(state) {
-        PagedList<AlbumBrief>(keyOf = { it.id }) { PageResult(emptyList(), 0) }
+        PagedList.empty<AlbumBrief> { it.id }
     }
 
 internal suspend fun AlbumQueryState.refreshSearch(

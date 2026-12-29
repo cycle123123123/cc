@@ -8,7 +8,6 @@ import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import com.jmreader.core.TtlCache
 import com.jmreader.core.runCatchingCancellable
-import com.jmreader.data.JmRepository
 import com.jmreader.data.local.HomeCache
 import com.jmreader.data.model.AlbumBrief
 import com.jmreader.data.model.AlbumDetail
@@ -114,7 +113,7 @@ internal class CatalogApi(
         }
     }
 
-    /** 分类浏览：c = 分类 slug，o = 排序（""/mv/mp/tf/old），page 从 1 开始。 */
+    /** 分类浏览：c = 分类 slug，o = 排序（""/mv/mv_m/mv_w/mv_t/mp/tf/old），page 从 1 开始。 */
     suspend fun categoryList(slug: String, order: String, page: Int): SearchPage {
         val params = mutableMapOf("c" to slug, "page" to page.toString())
         if (order.isNotBlank()) params["o"] = order

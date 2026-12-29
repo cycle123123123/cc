@@ -16,10 +16,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import com.jmreader.data.model.AlbumBrief
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,7 +27,6 @@ import androidx.compose.ui.unit.sp
 
 import com.jmreader.core.runCatchingCancellable
 import com.jmreader.data.JmRepository
-import com.jmreader.data.model.AlbumBrief
 import com.jmreader.data.model.userMessage
 import com.jmreader.ui.common.RefreshPolicy
 import com.jmreader.ui.components.AlbumGrid
@@ -46,26 +43,12 @@ internal fun RecommendTab(
     onOpen: (Long) -> Unit,
     isActive: Boolean,
 ) {
-    var albums by state.albums
-    var loading by state.loading
-    var error by state.error
+    val albums by state.albums
+    val loading by state.loading
+    val error by state.error
     val scope = rememberCoroutineScope()
 
-    suspend fun load() {
-        if (loading) return
-        loading = true
-        error = null
-        try {
-            runCatchingCancellable { repo.randomRecommend() }
-                .onSuccess {
-                    albums = it
-                    state.loadedAt = System.currentTimeMillis()
-                }
-                .onFailure { error = it.userMessage() }
-        } finally {
-            loading = false
-        }
-    }
+    suspend fun load() = state.refreshBatch(repo::randomRecommend)
 
     LaunchedEffect(isActive) {
         if (!isActive) return@LaunchedEffect
@@ -139,5 +122,25 @@ internal fun RecommendTab(
                 )
             }
         }
+    }
+}
+
+internal suspend fun RecommendState.refreshBatch(fetch: suspend () -> List<AlbumBrief>) {
+    if (loading.value) return
+    loading.value = true
+    error.value = null
+    try {
+        runCatchingCancellable { fetch() }
+            .onSuccess { next ->
+                if (next.isEmpty() && albums.value.isNotEmpty()) {
+                    error.value = "沒有新的推薦，已保留原有內容"
+                } else {
+                    albums.value = next
+                    loadedAt = System.currentTimeMillis()
+                }
+            }
+            .onFailure { error.value = it.userMessage() }
+    } finally {
+        loading.value = false
     }
 }

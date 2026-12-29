@@ -3,7 +3,6 @@ package com.jmreader.data.page
 import android.graphics.Bitmap
 
 import com.jmreader.core.runCatchingCancellable
-import com.jmreader.data.JmRepository
 import com.jmreader.data.model.ComicRead
 
 import kotlinx.coroutines.Dispatchers

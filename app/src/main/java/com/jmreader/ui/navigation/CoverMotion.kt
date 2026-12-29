@@ -54,8 +54,11 @@ class CoverLaunch internal constructor(
     internal val origin: Rect,
     private val bitmap: Bitmap?,
 ) {
+    internal fun matches(url: String, session: Any?): Boolean =
+        source.url == url && source.session === session
+
     internal fun bitmapFor(url: String, session: Any?): Bitmap? =
-        bitmap?.takeIf { source.url == url && source.session === session }
+        bitmap?.takeIf { matches(url, session) }
 
     internal fun returnBounds(): Rect? = source.bounds()
 }

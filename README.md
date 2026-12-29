@@ -1,6 +1,6 @@
 # JMReader
 
-> 第三方 JM（18comic）Android 客户端。Kotlin + Jetpack Compose，单 Activity + overlay 栈，**没有 ViewModel、没有 DI 框架**，纯手写的轻量架构。
+> 第三方 JM（18comic）Android 客户端。Kotlin + Jetpack Compose，单 Activity + overlay 栈，仅用 Activity 级 ViewModel 在配置变化时保留导航入口，无 DI 框架。
 
 [![Release](https://img.shields.io/github/v/release/cycle123123123/cc?label=release)](https://github.com/cycle123123123/cc/releases/latest)
 [![Platform](https://img.shields.io/badge/Android-7.0%2B-3DDC84?logo=android&logoColor=white)](#下载)
@@ -16,7 +16,7 @@
 - **网络与图片**：OkHttp `4.12.0`、Coil Compose `2.7.0`
 - **异步与序列化**：kotlinx-coroutines-android `1.9.0`、kotlinx-serialization-json `1.7.3`
 - **平台**：`minSdk 24`（Android 7.0）/ `targetSdk 35`（Android 15），JDK 17，Gradle 8.9
-- **测试**：JUnit 4 `4.13.2`、kotlinx-coroutines-test `1.9.0`（当前 48 个测试套件 / 378 个 JVM 用例）
+- **测试**：JUnit 4 `4.13.2`、kotlinx-coroutines-test `1.9.0`（当前 53 个测试套件 / 411 个 JVM 用例）
 
 ## 功能
 
@@ -72,8 +72,9 @@ $env:JAVA_HOME='C:\Android\jdk-17'
 $env:ANDROID_HOME='C:\Android\Sdk'
 $env:PATH="C:\Android\jdk-17\bin;C:\Android\gradle-8.9\bin;$env:ANDROID_HOME\platform-tools;$env:PATH"
 
+gradle ciCheck                   # 单测、Debug Lint、Debug 和 Release 构建，不发布
 gradle :app:assembleDebug        # 构建调试包
-gradle :app:testDebugUnitTest    # 运行全部 JVM 单测（48 个套件 / 378 个用例）
+gradle :app:testDebugUnitTest    # 运行全部 JVM 单测（53 个套件 / 411 个用例）
 gradle :app:assembleRelease      # 构建 R8 压缩包（~2.0 MB）
 ```
 

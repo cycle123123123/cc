@@ -212,7 +212,7 @@ class DetailState(
         }
     }
 
-    fun blockTag(tag: String) {
+    fun addTagKeyword(tag: String) {
         container.contentFilter.addKeyword(tag)
     }
 

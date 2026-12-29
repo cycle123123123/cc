@@ -116,7 +116,7 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks, navigation: N
     } ?: 0
     val toaster = rememberToaster()
 
-    // 应用内更新：启动时查一次（6 小时内不重复查）
+    // 应用内更新：启动时查一次（15 分钟内不重复查）
     val updateChecker = container.updateChecker
     var update by remember { mutableStateOf<UpdateInfo?>(null) }
     var updating by remember { mutableStateOf(false) }
@@ -130,12 +130,8 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks, navigation: N
         toaster(text, false)
     }
 
-    fun checkUpdate(manual: Boolean) {
+    fun checkUpdate() {
         scope.launch {
-            if (!manual) {
-                update = updateChecker.checkIfDue()
-                return@launch
-            }
             // 手动检查绕过 15 分钟 TTL 与 HTTP 缓存，并把失败和「已是最新」区分开
             when (val result = updateChecker.checkManual()) {
                 is UpdateCheckResult.Available -> update = result.info
@@ -247,7 +243,7 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks, navigation: N
                             onOpen = { push(Screen.Detail(it, clicks.launch)) },
                             onDownloads = { push(Screen.Downloads) },
                             onBlocks = { push(Screen.Blocks) },
-                            onCheckUpdate = { checkUpdate(true) },
+                            onCheckUpdate = { checkUpdate() },
                         )
                     }
                 }
@@ -346,11 +342,10 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks, navigation: N
                     )
 
                     is Screen.Detail -> {
-                        val cover = current.cover
-                        val coverBitmap = cover?.bitmapFor(
-                            repo.coverUrl(current.id.toString(), tall = true),
-                            repo.auth.accountSession,
-                        )
+                        val url = repo.coverUrl(current.id.toString(), tall = true)
+                        val owner = repo.auth.accountSession
+                        val cover = current.cover?.takeIf { it.matches(url, owner) }
+                        val coverBitmap = cover?.bitmapFor(url, owner)
                         val leaving = current !== currentOverlay
                         val flightOrigin = when {
                             movingDetail !== current -> null

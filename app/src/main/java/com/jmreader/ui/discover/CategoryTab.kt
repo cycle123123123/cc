@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
@@ -71,7 +70,7 @@ internal fun CategoryTab(
     val scope = rememberCoroutineScope()
 
     val emptyPaged = remember(state) {
-        PagedList<AlbumBrief>(keyOf = { it.id }) { PageResult(emptyList(), 0) }
+        PagedList.empty<AlbumBrief> { it.id }
     }
     val pager = state.paged ?: emptyPaged
     val albums = pager.items

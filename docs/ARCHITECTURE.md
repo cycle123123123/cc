@@ -81,7 +81,7 @@ JmRepository ──► HostManager（线路 + /setting 元信息）
    │   ├─ net/JmHttp（Token/Tokenparam 2.1.15 + AES 解密）、net/HostBenchmark（测速）
    │   ├─ net/CatalogApi（AlbumCacheKey 会话隔离 + albumVersions）/ net/BrowseApi / net/AccountApi
    │   ├─ page/PageRepository（字节下载 / 缓存 / 预取 / 解码）
-   │   └─ page/ImageHostManager（9 个图源域名选择、自动测速最优 IMAGE_SHARD_BEST=-1）
+   │   └─ page/ImageHostManager（9 个候选图源，自动模式保留选择，手动测速最优 IMAGE_SHARD_BEST=-1）
    ▼
 DTO（kotlinx.serialization）∈ data/model
    ▼
@@ -163,11 +163,15 @@ Coil（OkHttp 共用连接池 + 200 MB 磁盘缓存）
 
 - `tools/release.ps1`（Windows PowerShell 5.1，UTF-8 单 BOM）：
   - 支持 `-Notes` 与无副作用 `-DryRun`。
-  - 真实发版严格校验版本号、干净工作区、`HEAD` SHA、`origin` URL、本地/远端 tag 与 Release 冲突、`:app:assembleRelease` 产物完整性。
+  - 真实发版严格校验版本号、干净工作区、`HEAD` SHA、`origin` URL、本地/远端 tag 与 Release 冲突、单测、Lint、R8、APK 内部包名及版本、生产证书和 mapping 归档。
   - 禁止强推与覆盖已有 tag/Release；先建 Draft Release，上传 `jmreader.apk` 并核验状态与字节大小后发布；token 仅从 `%USERPROFILE%\.config\jmreader\token.txt` 按需加载并在 `finally` 清空。
 - App 内 `UpdateChecker` 查 `releases/latest`（15 分钟缓存），有 root 时优先静默安装，失败回退系统安装器。
 
 ## 测试
 
-- JVM 单元测试：`app/src/test` 共 **48 个测试套件 / 378 个用例**，覆盖加密与签名、分条算法、封面相似度/标题归一化、原子文件、TTL 缓存、目录解析、屏蔽规则与账号隔离、下载仓库与清单校验、5 MiB 备份边界、首页快照、阅读器进度/历史防抖、周榜/分类/排行榜/收藏分页、评论分页、内页预览状态、相册写入、动效纯函数（`CoverMotionTest` / `RootTabMotionTest` / `AppMotionTest` / `FullscreenViewerMotionTest`）、阅读计时与窗口所有权等。
+- `gradle ciCheck` 运行单测、Debug Lint、Debug 和 Release 构建。拉取请求及手动 CI 不使用生产签名，也不发布。发布脚本独立执行必要门禁。
+- 全屏封面和内页预览共用 `FullscreenImageDialog`。调用方提供当前图片、起点与圆角，持有各自的加载、缩放和分页状态。阅读器在同文件内拆分图源预取、音量键订阅，生命周期仍由阅读页管理。
+- `AppPrefs.kt` 存主题、防窥和协议提醒，`ReaderPrefs.kt` 保留阅读偏好及旧进度兼容，两者的 SharedPreferences 键保持不变。
+
+- JVM 单元测试：`app/src/test` 共 **53 个测试套件 / 411 个用例**，覆盖加密与签名、分条算法、封面相似度/标题归一化、原子文件、TTL 缓存、目录解析、屏蔽规则与账号隔离、下载仓库与清单校验、5 MiB 备份边界、首页快照、阅读器进度/历史防抖、周榜/分类/排行榜/收藏分页、评论分页、内页预览状态、相册写入、动效纯函数（`CoverMotionTest` / `RootTabMotionTest` / `AppMotionTest` / `FullscreenViewerMotionTest`）、阅读计时与窗口所有权等。
 - 已知未覆盖：Compose 渲染/手势交互与真实网络端到端回归目前无自动化 UI 测试，靠模拟器 `emulator-5572` 实测。

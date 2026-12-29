@@ -3,11 +3,8 @@ package com.jmreader.ui.detail
 import android.graphics.Bitmap
 
 import androidx.compose.foundation.Image
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,38 +18,32 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -66,8 +57,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.drawable.toBitmap
 
 import com.jmreader.core.formatCount
@@ -76,7 +65,6 @@ import com.jmreader.data.local.LastRead
 import com.jmreader.data.model.AlbumBrief
 import com.jmreader.data.model.AlbumDetail
 import com.jmreader.ui.common.formatEpochSeconds
-import com.jmreader.ui.common.rememberToaster
 import com.jmreader.ui.components.AlbumCard
 import com.jmreader.ui.components.distinctAlbumsById
 import com.jmreader.ui.reader.ZoomablePage
@@ -93,7 +81,6 @@ import com.jmreader.ui.theme.IosSeparator
 import com.jmreader.ui.theme.JmPalette
 import com.jmreader.ui.theme.MotionEaseOut
 
-import kotlinx.coroutines.launch
 
 import com.jmreader.ui.navigation.DetailCoverWidth
 import com.jmreader.ui.navigation.detailCoverReveal
@@ -488,7 +475,7 @@ internal fun DetailInfoCard(
     album: AlbumDetail,
     onOpenAuthor: (String) -> Unit,
     onSearchTag: (String) -> Unit,
-    onBlockTag: (String) -> Unit,
+    onAddTagKeyword: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -550,7 +537,7 @@ internal fun DetailInfoCard(
                                 .background(IosGroupedBg)
                                 .combinedClickable(
                                     onClick = { onSearchTag(tag) },
-                                    onLongClick = { onBlockTag(tag) },
+                                    onLongClick = { onAddTagKeyword(tag) },
                                 )
                                 .padding(horizontal = 12.dp, vertical = 5.dp),
                         ) {
@@ -639,9 +626,6 @@ private fun CoverViewerDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val saveWithPermission = com.jmreader.ui.reader.rememberGallerySaver()
-    val toast = rememberToaster()
-    val scope = rememberCoroutineScope()
     var bitmap by remember(coverUrl) { mutableStateOf<Bitmap?>(null) }
     var failed by remember(coverUrl) { mutableStateOf(false) }
     val motion = rememberViewerMotion(onDismiss)
@@ -658,108 +642,39 @@ private fun CoverViewerDialog(
         if (bmp != null) bitmap = bmp else failed = true
     }
 
-    fun saveCover(bmp: Bitmap) {
-        scope.launch {
-            val res = saveWithPermission(bmp, albumId, 0)
-            toast(
-                res.fold(
-                    onSuccess = { "已保存封面到相冊 Pictures/JMReader" },
-                    onFailure = { "保存失敗：${it.message ?: "未知錯誤"}" },
-                ),
+    val activeBitmap = bitmap ?: placeholderBitmap
+    FullscreenImageDialog(
+        motion = motion,
+        requestDismiss = ::requestDismiss,
+        title = "JM$albumId 封面",
+        fileId = albumId,
+        pageNumber = 0,
+        saveBitmap = activeBitmap,
+        flightBitmap = activeBitmap,
+        origin = originBounds,
+        cornerRadiusDp = 12f,
+    ) { save ->
+        if (activeBitmap != null) {
+            ZoomablePage(
+                bitmap = activeBitmap,
+                description = "作品封面",
+                onTap = { requestDismiss() },
+                onZoomChanged = {},
+                onLongPress = { save(it, 0) },
+                onTransform = { scale, pan -> motion.updateTransform(0, scale, pan) },
             )
-        }
-    }
-
-    Dialog(
-        onDismissRequest = ::requestDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-    ) {
-        ConfigureEdgeToEdgeDialogWindow()
-        val activeBitmap = bitmap ?: placeholderBitmap
-        Box(
-            Modifier
-                .fillMaxSize()
-                .drawBehind { drawRect(Color.Black.copy(alpha = motion.progress)) },
-        ) {
-            if (!motion.showingImage) {
-                FlyingViewerImage(
-                    bitmap = activeBitmap,
-                    origin = originBounds,
-                    motion = motion,
-                    cornerRadiusDp = 12f,
-                )
-            } else if (activeBitmap != null) {
-                ZoomablePage(
-                    bitmap = activeBitmap,
-                    description = "作品封面",
-                    onTap = { requestDismiss() },
-                    onZoomChanged = {},
-                    onLongPress = ::saveCover,
-                    onTransform = { scale, pan -> motion.updateTransform(0, scale, pan) },
-                )
-            } else if (failed) {
-                Text(
-                    text = "封面載入失敗",
-                    color = Color.White.copy(alpha = 0.7f),
-                    fontSize = 14.sp,
-                    modifier = Modifier.align(Alignment.Center),
-                )
-            } else {
-                CircularProgressIndicator(
-                    color = Color.White,
-                    modifier = Modifier.align(Alignment.Center),
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .graphicsLayer {
-                        val p = motion.progress
-                        alpha = ((p - 0.35f) / 0.65f).coerceIn(0f, 1f)
-                        translationY = -(1f - p) * 24f
-                    }
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xCC1C1C1E))
-                    .border(0.5.dp, Color.White.copy(alpha = 0.20f), CircleShape)
-                    .padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "JM$albumId 封面",
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f),
-                )
-                AnimatedVisibility(
-                    visible = activeBitmap != null,
-                    enter = fadeIn(tween(160, easing = MotionEaseOut)),
-                    exit = ExitTransition.None,
-                ) {
-                    val bmp = activeBitmap ?: return@AnimatedVisibility
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color(0x330A84FF))
-                            .clickable { saveCover(bmp) }
-                            .padding(horizontal = 12.dp, vertical = 5.dp),
-                    ) {
-                        Text(
-                            text = "保存",
-                            color = Color(0xFF0A84FF),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-                IconButton(onClick = ::requestDismiss) {
-                    Icon(Icons.Filled.Close, contentDescription = "關閉", tint = Color.White)
-                }
-            }
+        } else if (failed) {
+            Text(
+                text = "封面載入失敗",
+                color = Color.White.copy(alpha = 0.7f),
+                fontSize = 14.sp,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        } else {
+            CircularProgressIndicator(
+                color = Color.White,
+                modifier = Modifier.align(Alignment.Center),
+            )
         }
     }
 }

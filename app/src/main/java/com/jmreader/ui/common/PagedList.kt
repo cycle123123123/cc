@@ -50,6 +50,12 @@ class PagedList<T>(
     private val fetch: suspend (page: Int) -> PageResult<T>,
 ) {
 
+    companion object {
+        /** 每个占位列表独立持有加载状态，不与其他页面共享分页进度。 */
+        fun <T> empty(keyOf: (T) -> String): PagedList<T> =
+            PagedList<T>(keyOf) { PageResult(emptyList(), 0) }.apply { hasMore = false }
+    }
+
     var items by mutableStateOf<List<T>>(emptyList())
         private set
 

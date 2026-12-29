@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import com.jmreader.data.model.userMessage
 import com.jmreader.ui.components.ErrorState
@@ -33,7 +34,7 @@ internal fun TagTab(repo: JmRepository, state: TagState, onSearchTag: (String) -
     var loading by state.loading
 
     var error by remember(state) { mutableStateOf<String?>(null) }
-    var retry by remember(state) { mutableStateOf(0) }
+    var retry by remember(state) { mutableIntStateOf(0) }
     LaunchedEffect(isActive, retry) {
         if (!isActive) return@LaunchedEffect
         val stale = RefreshPolicy.isStale(

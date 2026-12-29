@@ -60,12 +60,8 @@ fun AlbumCard(
     onLongClick: (() -> Unit)? = null,
     badge: String? = null,
     topBadge: String? = null,
-    onVisible: (() -> Unit)? = null,
     compact: Boolean = false,
 ) {
-    if (onVisible != null) {
-        LaunchedEffect(album.id) { onVisible() }
-    }
     val context = LocalContext.current
     val covers = LocalAppContainer.current.favoriteCovers
     val index by covers.index.collectAsState()
@@ -84,6 +80,9 @@ fun AlbumCard(
     val coverShape = RoundedCornerShape(10.dp)
     val session = repo.auth.accountSession
     val source = remember(coverRequest, session) { CoverSource(coverUrl, session) }
+    androidx.compose.runtime.DisposableEffect(source) {
+        onDispose { source.coordinates = null }
+    }
     val clicks = LocalCoverClicks.current
     val open = { clicks.dispatch(source, onClick) }
     val interaction = remember { MutableInteractionSource() }

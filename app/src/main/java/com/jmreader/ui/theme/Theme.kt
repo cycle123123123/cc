@@ -12,7 +12,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
@@ -182,8 +181,7 @@ fun JmTheme(content: @Composable () -> Unit) {
     if (!view.isInEditMode) {
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
-            window.statusBarColor = Color.Transparent.toArgb()
-            window.navigationBarColor = Color.Transparent.toArgb()
+            window.configureLegacyBarColors()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 window.isNavigationBarContrastEnforced = false
             }
@@ -194,4 +192,13 @@ fun JmTheme(content: @Composable () -> Unit) {
         typography = typography,
         content = content,
     )
+}
+
+// Android 15 起由系统处理目标 SDK 35 的边到边布局；旧版本仍要清掉默认的系统栏背景。
+@Suppress("DEPRECATION")
+internal fun android.view.Window.configureLegacyBarColors() {
+    if (Build.VERSION.SDK_INT < 35) {
+        statusBarColor = android.graphics.Color.TRANSPARENT
+        navigationBarColor = android.graphics.Color.TRANSPARENT
+    }
 }

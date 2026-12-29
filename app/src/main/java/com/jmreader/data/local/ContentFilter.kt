@@ -147,7 +147,7 @@ private fun BlockRules.withSnapshot(snapshot: FavoriteSnapshot): BlockRules = co
 
 /**
  * 本地内容屏蔽：关键词（标题/作者/分类/标签）、作者、作品 id。
- * 对所有列表生效，包括收藏。
+ * 仅作用于启用过滤的列表。云收藏不应用屏蔽规则，只匹配列表实际携带的字段。
  *
  * 本地手动规则与服务器派生收藏集合分离持久化：
  * - 手动规则及开关存储在 `rules`（跨账号共享、参与备份）；
@@ -480,7 +480,7 @@ class ContentFilter internal constructor(
             name = album.name,
             author = album.localAuthors.takeIf { it.isNotEmpty() }?.joinToString("、") ?: album.author,
             category = album.category?.title,
-            tags = emptyList(),
+            tags = if (rules.keywords.isEmpty()) emptyList() else album.listTags,
             rules = rules,
         )
 

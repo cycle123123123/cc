@@ -19,16 +19,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -42,11 +37,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -54,13 +47,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 
 import com.jmreader.core.runCatchingCancellable
 import com.jmreader.data.JmRepository
 import com.jmreader.data.model.PageImage
-import com.jmreader.ui.common.rememberToaster
 import com.jmreader.ui.reader.ZoomablePage
 import com.jmreader.ui.theme.IosFillGray
 import com.jmreader.ui.theme.IosHairline
@@ -171,9 +161,6 @@ internal fun PreviewViewer(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val saveWithPermission = com.jmreader.ui.reader.rememberGallerySaver()
-    val toast = rememberToaster()
-    val scope = rememberCoroutineScope()
     val screenWidth = remember { context.resources.displayMetrics.widthPixels }
     val loadedBitmaps = remember { mutableStateMapOf<Int, Bitmap>() }
     var zoomed by remember { mutableStateOf(false) }
@@ -181,141 +168,71 @@ internal fun PreviewViewer(
     val pager = rememberPagerState(initialPage = initialIndex, pageCount = { pages.size })
     fun requestDismiss() = motion.dismiss(pager.currentPage)
 
-    Dialog(
-        onDismissRequest = ::requestDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-    ) {
-        ConfigureEdgeToEdgeDialogWindow()
-        val currentPage = pages.getOrNull(pager.currentPage)
+    val currentPage = pages.getOrNull(pager.currentPage) ?: return
+    val currentBitmap = loadedBitmaps[currentPage.page]
+    FullscreenImageDialog(
+        motion = motion,
+        requestDismiss = ::requestDismiss,
+        title = "第 ${currentPage.page} 頁",
+        fileId = chapterId,
+        pageNumber = currentPage.page,
+        saveBitmap = currentBitmap,
+        flightBitmap = currentBitmap ?: initialThumbs[currentPage.page],
+        origin = originBoundsForPage(currentPage.page),
+        cornerRadiusDp = 10f,
+    ) { save ->
+        HorizontalPager(
+            state = pager,
+            userScrollEnabled = !zoomed,
+            modifier = Modifier.fillMaxSize(),
+        ) { pageIndex ->
+            val page = pages[pageIndex]
+            var failed by remember(page.page) { mutableStateOf(false) }
 
-        fun saveCurrent(bmp: Bitmap?, pageNumber: Int) {
-            if (bmp == null) return
-            scope.launch {
-                val res = saveWithPermission(bmp, chapterId, pageNumber)
-                toast(
-                    res.fold(
-                        onSuccess = { "已保存到相冊 Pictures/JMReader" },
-                        onFailure = { "保存失敗：${it.message ?: "未知錯誤"}" },
-                    ),
-                )
-            }
-        }
-
-        Box(
-            Modifier
-                .fillMaxSize()
-                .drawBehind { drawRect(Color.Black.copy(alpha = motion.progress)) },
-        ) {
-            if (!motion.showingImage) {
-                val currentBmp = currentPage?.let { loadedBitmaps[it.page] ?: initialThumbs[it.page] }
-                FlyingViewerImage(
-                    bitmap = currentBmp,
-                    origin = currentPage?.let { originBoundsForPage(it.page) },
-                    motion = motion,
-                    cornerRadiusDp = 10f,
-                )
-            } else {
-                HorizontalPager(
-                    state = pager,
-                    userScrollEnabled = !zoomed,
-                    modifier = Modifier.fillMaxSize(),
-                ) { pageIndex ->
-                    val page = pages[pageIndex]
-                    var failed by remember(page.page) { mutableStateOf(false) }
-
-                    LaunchedEffect(page.page, failed) {
-                        if (failed || loadedBitmaps[page.page] != null) return@LaunchedEffect
-                        val loaded = runCatchingCancellable {
-                            repo.loadPage(
-                                cid = chapterId,
-                                page = page.page,
-                                url = page.image,
-                                aid = contentId,
-                                scrambleId = scrambleId,
-                                targetWidth = screenWidth,
-                            )
-                        }.getOrNull()
-                        if (loaded != null) loadedBitmaps[page.page] = loaded else failed = true
-                    }
-
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        val image = loadedBitmaps[page.page] ?: initialThumbs[page.page]
-                        if (image == null && !failed) CircularProgressIndicator(color = Color.White)
-                        AnimatedVisibility(
-                            visible = image != null,
-                            enter = fadeIn(tween(160, easing = MotionEaseOut)),
-                            exit = ExitTransition.None,
-                        ) {
-                            val ready = image ?: return@AnimatedVisibility
-                            ZoomablePage(
-                                bitmap = ready,
-                                description = "第 ${page.page} 頁",
-                                onTap = { requestDismiss() },
-                                onZoomChanged = { if (pageIndex == pager.currentPage) zoomed = it },
-                                onLongPress = { bmp -> saveCurrent(bmp, page.page) },
-                                onTransform = { scale, pan -> motion.updateTransform(pageIndex, scale, pan) },
-                            )
-                        }
-                        if (failed) {
-                            TextButton(
-                                onClick = { failed = false },
-                                modifier = Modifier
-                                    .align(if (image == null) Alignment.Center else Alignment.BottomCenter)
-                                    .navigationBarsPadding()
-                                    .padding(16.dp)
-                                    .background(Color(0xCC1C1C1E), CircleShape),
-                            ) {
-                                Text("高清圖片載入失敗，點擊重試", color = Color.White)
-                            }
-                        }
-                    }
-                }
+            LaunchedEffect(page.page, failed) {
+                if (failed || loadedBitmaps[page.page] != null) return@LaunchedEffect
+                val loaded = runCatchingCancellable {
+                    repo.loadPage(
+                        cid = chapterId,
+                        page = page.page,
+                        url = page.image,
+                        aid = contentId,
+                        scrambleId = scrambleId,
+                        targetWidth = screenWidth,
+                    )
+                }.getOrNull()
+                if (loaded != null) loadedBitmaps[page.page] = loaded else failed = true
             }
 
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .graphicsLayer {
-                        val p = motion.progress
-                        alpha = ((p - 0.35f) / 0.65f).coerceIn(0f, 1f)
-                        translationY = -(1f - p) * 24f
-                    }
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xCC1C1C1E))
-                    .border(0.5.dp, Color.White.copy(alpha = 0.20f), CircleShape)
-                    .padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "第 ${currentPage?.page ?: 1} 頁",
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f),
-                )
-                val currentBitmap = currentPage?.let { loadedBitmaps[it.page] }
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                val image = loadedBitmaps[page.page] ?: initialThumbs[page.page]
+                if (image == null && !failed) CircularProgressIndicator(color = Color.White)
                 AnimatedVisibility(
-                    visible = currentBitmap != null,
+                    visible = image != null,
                     enter = fadeIn(tween(160, easing = MotionEaseOut)),
                     exit = ExitTransition.None,
                 ) {
-                    val bmp = currentBitmap ?: return@AnimatedVisibility
-                    val pageNo = currentPage?.page ?: return@AnimatedVisibility
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color(0x330A84FF))
-                            .clickable { saveCurrent(bmp, pageNo) }
-                            .padding(horizontal = 12.dp, vertical = 5.dp),
-                    ) {
-                        Text("保存", color = Color(0xFF0A84FF), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
+                    val ready = image ?: return@AnimatedVisibility
+                    ZoomablePage(
+                        bitmap = ready,
+                        description = "第 ${page.page} 頁",
+                        onTap = { requestDismiss() },
+                        onZoomChanged = { if (pageIndex == pager.currentPage) zoomed = it },
+                        onLongPress = { bmp -> save(bmp, page.page) },
+                        onTransform = { scale, pan -> motion.updateTransform(pageIndex, scale, pan) },
+                    )
                 }
-                IconButton(onClick = ::requestDismiss) {
-                    Icon(Icons.Filled.Close, contentDescription = "關閉", tint = Color.White)
+                if (failed) {
+                    TextButton(
+                        onClick = { failed = false },
+                        modifier = Modifier
+                            .align(if (image == null) Alignment.Center else Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(16.dp)
+                            .background(Color(0xCC1C1C1E), CircleShape),
+                    ) {
+                        Text("高清圖片載入失敗，點擊重試", color = Color.White)
+                    }
                 }
             }
         }

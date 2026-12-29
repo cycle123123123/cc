@@ -19,7 +19,7 @@ import kotlinx.serialization.json.longOrNull
  * 本機備份內容。
  *
  * 只包含「用戶自己產生、丟了會心疼」的數據：閱讀歷史、屏蔽規則、閱讀統計、
- * 搜索歷史、閱讀進度與書籤。
+ * 搜尋歷史、閱讀進度與書籤。
  *
  * **不含**帳號密碼、Cookie、JWT 等敏感憑據（`AuthStore` / `SecureStore` 一律不碰）。
  */

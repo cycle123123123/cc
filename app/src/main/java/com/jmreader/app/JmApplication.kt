@@ -2,7 +2,6 @@ package com.jmreader.app
 
 import android.app.Application
 
-import com.jmreader.data.JmRepository
 
 import coil.ImageLoader
 import coil.ImageLoaderFactory
@@ -17,7 +16,6 @@ class JmApplication : Application(), ImageLoaderFactory {
         super.onCreate()
         CrashLogger.install(this)
         container = AppContainer(this)
-        repository = container.repository
     }
 
     /**
@@ -35,9 +33,4 @@ class JmApplication : Application(), ImageLoaderFactory {
                     .build()
             }
             .build()
-
-    companion object {
-        lateinit var repository: JmRepository
-            private set
-    }
 }

@@ -1,5 +1,6 @@
 package com.jmreader.ui.detail
 
+import com.jmreader.ui.theme.configureLegacyBarColors
 import android.graphics.Bitmap
 import android.os.Build
 import android.view.WindowManager
@@ -26,7 +27,6 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -111,8 +111,7 @@ internal fun ConfigureEdgeToEdgeDialogWindow() {
         val window = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
         window.setDimAmount(0f)
         window.setWindowAnimations(0)
-        window.statusBarColor = Color.Transparent.toArgb()
-        window.navigationBarColor = Color.Transparent.toArgb()
+        window.configureLegacyBarColors()
         WindowCompat.setDecorFitsSystemWindows(window, false)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes = window.attributes.apply {

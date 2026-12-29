@@ -11,6 +11,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PagedListTest {
+    @Test fun placeholdersDoNotTriggerPaginationOrShareMutableState() = runTest {
+        val first = PagedList.empty<String> { it }
+        val second = PagedList.empty<String> { it }
+        assertFalse(first.hasMore)
+        assertFalse(first.loadMore())
+        first.refresh()
+        assertTrue(first.loaded)
+        assertFalse(second.loaded)
+    }
+
 
     private fun paged(
         pages: Map<Int, List<String>>,

@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,8 +32,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -53,7 +50,6 @@ import com.jmreader.data.model.AlbumBrief
 import com.jmreader.data.model.Member
 import com.jmreader.data.model.userMessage
 import com.jmreader.ui.common.LocalAppContainer
-import com.jmreader.ui.common.PageResult
 import com.jmreader.ui.common.PagedList
 import com.jmreader.ui.common.rememberToaster
 import com.jmreader.ui.components.AlbumGrid
@@ -98,7 +94,7 @@ internal fun LibraryContent(
     val accountSession: Any? = repo.auth.accountSession
     val currentAccount: () -> Any? = { repo.auth.accountSession }
     val emptyPaged = remember(state) {
-        PagedList<AlbumBrief>(keyOf = { it.id }) { PageResult(emptyList(), 0) }
+        PagedList.empty<AlbumBrief> { it.id }
     }
     val favoritesPaged = state.activeFavoritesPager(accountSession, folderId) ?: emptyPaged
     val historyPaged = state.activeHistoryPager(accountSession) ?: emptyPaged
@@ -157,7 +153,6 @@ internal fun LibraryContent(
         }
     }
 
-    // 三個 tab 各自的滚动位置由 gridStates 保留，无需再手动 scrollToItem(0)
 
     // 本地歷史 tab 不分頁；雲端兩個 tab 各自走 PagedList
     val cloudTab = tab != 2
