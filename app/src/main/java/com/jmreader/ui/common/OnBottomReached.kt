@@ -17,6 +17,7 @@ fun OnBottomReached(
     gridState: LazyGridState,
     buffer: Int = 6,
     enabled: Boolean = true,
+    owner: Any? = null,
     onLoadMore: () -> Unit,
 ) {
     val nearBottom by remember(gridState, buffer) {
@@ -30,9 +31,10 @@ fun OnBottomReached(
             }
         }
     }
-    LaunchedEffect(gridState, enabled) {
+    val latest by androidx.compose.runtime.rememberUpdatedState(onLoadMore)
+    LaunchedEffect(gridState, enabled, owner, buffer) {
         snapshotFlow { nearBottom }
             .distinctUntilChanged()
-            .collect { reached -> if (reached && enabled) onLoadMore() }
+            .collect { reached -> if (reached && enabled) latest() }
     }
 }

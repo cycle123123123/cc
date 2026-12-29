@@ -20,6 +20,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CatalogApiTest {
+    @get:org.junit.Rule val folder = org.junit.rules.TemporaryFolder()
 
     private class FakeFetcher(
         private val onFetch: suspend (path: String, params: Map<String, String>) -> AlbumDetail,
@@ -44,7 +45,7 @@ class CatalogApiTest {
         fetcher = fetcher,
         albumCache = TtlCache(maxSize = 16, ttlMs = 60_000L),
         readCache = TtlCache<Long, ComicRead>(maxSize = 8, ttlMs = 60_000L),
-        homeCache = HomeCache(File(System.getProperty("java.io.tmpdir"), "jm_catalog_test"), Json { ignoreUnknownKeys = true }),
+        homeCache = HomeCache(File(folder.root, "cache"), Json { ignoreUnknownKeys = true }),
         currentAccount = currentAccount,
     )
 

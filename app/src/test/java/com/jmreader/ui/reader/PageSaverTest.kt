@@ -346,7 +346,7 @@ class PageSaverTest {
                     override fun openTempOutputStream(tempFile: File): OutputStream = tempFile.outputStream()
                     override fun reserveUniqueTarget(displayName: String): File {
                         ready.countDown()
-                        start.await(5, TimeUnit.SECONDS)
+                        assertTrue(start.await(5, TimeUnit.SECONDS))
                         return reserveUniqueGalleryFile(dir, displayName)
                     }
                     override fun replaceReservedTarget(tempFile: File, reservedTarget: File): Boolean =
@@ -391,14 +391,14 @@ class PageSaverTest {
                     override fun openTempOutputStream(tempFile: File): OutputStream = tempFile.outputStream()
                     override fun reserveUniqueTarget(displayName: String): File {
                         ready.countDown()
-                        start.await(5, TimeUnit.SECONDS)
+                        assertTrue(start.await(5, TimeUnit.SECONDS))
                         return reserveUniqueGalleryFile(dir, displayName).also {
                             targetName = it.name
                             bothReserved.countDown()
                         }
                     }
                     override fun replaceReservedTarget(tempFile: File, reservedTarget: File): Boolean {
-                        bothReserved.await(5, TimeUnit.SECONDS)
+                        assertTrue(bothReserved.await(5, TimeUnit.SECONDS))
                         return replaceReservedGalleryFile(tempFile, reservedTarget)
                     }
                     override fun notifyGallery(targetFile: File): Boolean {
@@ -417,7 +417,7 @@ class PageSaverTest {
                 )
             }
         }
-        ready.await(5, TimeUnit.SECONDS)
+        assertTrue(ready.await(5, TimeUnit.SECONDS))
         start.countDown()
         val outcomes = jobs.awaitAll()
 

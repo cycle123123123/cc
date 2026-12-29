@@ -1,5 +1,8 @@
 package com.jmreader.data.download
 
+import com.jmreader.data.model.ManifestValidation
+import com.jmreader.data.model.validateManifest
+import com.jmreader.data.model.userMessage
 import android.content.Context
 import android.graphics.BitmapFactory
 import com.jmreader.data.page.PageLoader
@@ -40,6 +43,7 @@ import kotlinx.serialization.json.Json
 data class DownloadState(
     val tasks: List<DownloadTask> = emptyList(),
     val initialized: Boolean = false,
+    val cleanup: Set<Long> = emptySet(),
 )
 
 /** 单条入队请求，供批量提交使用。 */
@@ -47,6 +51,8 @@ data class DownloadRequest(
     val cid: Long,
     val albumId: Long,
     val title: String,
+    val chapterOrder: Int? = null,
+    val albumTitle: String = "",
 )
 
 /** 单条入队结果：区分「新加入」「已在下载/已完成」与真实写盘失败。 */
@@ -68,11 +74,6 @@ private class MetaWriteException(cause: Throwable) : RuntimeException(cause)
 private class InvalidImageException : RuntimeException()
 private class EmptyPageException(page: Int) : RuntimeException("Empty response for page $page")
 private class IncompleteDownloadException(message: String) : RuntimeException(message)
-
-private sealed interface ManifestValidation {
-    data class Valid(val pages: List<PageImage>, val totalPages: Int) : ManifestValidation
-    data class Invalid(val error: String) : ManifestValidation
-}
 
 /**
  * 离线下载管理。目录结构：
@@ -158,8 +159,9 @@ class DownloadRepository internal constructor(
     }
 
     private suspend fun runInitialScan() {
+        val cleanup = mutableSetOf<Long>()
         val scanned = try {
-            scanAndRecover()
+            scanAndRecover(cleanup)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
@@ -167,18 +169,25 @@ class DownloadRepository internal constructor(
         }
         afterInitialScan?.invoke()
         synchronized(stateLock) {
-            _state.value = DownloadState(tasks = scanned, initialized = true)
+            _state.value = DownloadState(tasks = scanned, initialized = true, cleanup = cleanup)
         }
     }
 
-    private fun scanAndRecover(): List<DownloadTask> {
+    private fun scanAndRecover(cleanup: MutableSet<Long>): List<DownloadTask> {
         val entries = runCatching { listRootEntries() }.getOrDefault(emptyArray())
         val loaded = mutableListOf<DownloadTask>()
         for (entry in entries) {
             if (!entry.isDirectory) continue
             // 上次进程被杀可能留下半截 .tmp，启动时清掉；正式文件由原子写保证完整
             runCatching { AtomicFile.cleanupTemp(entry) }
-            val meta = runCatching { readMeta(File(entry, META)) }.getOrNull() ?: continue
+            val meta = runCatching { readMeta(File(entry, META)) }.getOrNull()
+            if (meta == null) {
+                val id = entry.name.toLongOrNull()
+                if (id != null && id > 0 && id.toString() == entry.name &&
+                    File(entry, CLEANUP_MARKER).isFile
+                ) cleanup.add(id)
+                continue
+            }
             val task = if (meta.isRunning || meta.status == DownloadTask.STATUS_PENDING) {
                 val paused = meta.copy(
                     status = DownloadTask.STATUS_PAUSED,
@@ -263,12 +272,20 @@ class DownloadRepository internal constructor(
         val index = next.indexOfFirst { it.cid == task.cid }
         if (index >= 0) next[index] = task else next.add(task)
         next.sortByDescending { it.updatedAt }
-        _state.value = DownloadState(tasks = next, initialized = current.initialized)
+        _state.value = current.copy(tasks = next, cleanup = current.cleanup - task.cid)
     }
 
     private fun dir(cid: Long): File = File(root, cid.toString())
 
     /** 写入走原子替换，所以「普通文件存在且非空」可以安全地当作该页已完成；不做全局扫描。 */
+    fun readablePage(cid: Long, page: Int, url: String): File? {
+        val task = readTask(cid) ?: return null
+        if (page !in 1..task.totalPages) return null
+        val expected = task.keys.getOrNull(page - 1)
+        if (!expected.isNullOrBlank() && !url.startsWith("local://") && expected != imageKey(url)) return null
+        return pageFile(cid, page)
+    }
+
     fun pageFile(cid: Long, page: Int): File? {
         if (page <= 0) return null
         val file = File(dir(cid), "$page.bin")
@@ -298,17 +315,23 @@ class DownloadRepository internal constructor(
      * - 1..totalPages 页文件均可解码时保持 DONE 且不重写 meta.json；
      * - totalPages <= 0 或缺页/无法解码时保留现有有效文件并降级为 FAILED 以便重试。
      */
-    suspend fun verifyCompleted(cid: Long): Result<DownloadTask?> =
-        submitCommand { verifyCompletedLocked(cid) }.await()
-
-    private fun verifyCompletedLocked(cid: Long): Result<DownloadTask?> {
-        val task = readTask(cid) ?: return Result.success(null)
-        if (!task.isDone || jobs[cid] != null) return Result.success(task)
+    suspend fun verifyCompleted(cid: Long): Result<DownloadTask?> {
+        val task = submitCommand { readTask(cid)?.takeIf { jobs[cid] == null } }.await()
+            ?: return Result.success(readTask(cid))
+        if (!task.isDone) return Result.success(task)
+        // 解码不占用命令队列。校验期间若发生删除或重新入队，不得把旧结果写给新任务。
         val valid = try {
-            countDecodablePages(cid, task)
+            withContext(ioDispatcher) { countDecodablePages(cid, task) }
         } catch (e: IOException) {
             return Result.failure(e)
         }
+        return submitCommand {
+            if (readTask(cid) !== task || jobs[cid] != null) Result.success(readTask(cid))
+            else applyVerification(task, valid)
+        }.await()
+    }
+
+    private fun applyVerification(task: DownloadTask, valid: Int): Result<DownloadTask?> {
         if (task.totalPages > 0 && valid == task.totalPages) return Result.success(task)
         val repaired = task.copy(
             completed = valid,
@@ -352,10 +375,10 @@ class DownloadRepository internal constructor(
     private fun deleteLocked(cid: Long): Result<Unit> {
         jobs.remove(cid)?.cancel()
         val target = dir(cid)
-        val deleted = runCatching { deleteDir(target) }.getOrDefault(false)
+        runCatching { deleteDir(target) }.getOrDefault(false)
         val metaFile = File(target, META)
-        var failureMessage: String? = null
-        val remaining = if (deleted && !metaFile.exists()) {
+        var failureMessage: String? = if (target.exists()) DELETE_ERROR else null
+        val remaining = if (!target.exists()) {
             null
         } else {
             runCatching { readMeta(metaFile) }.getOrNull()?.let { meta ->
@@ -389,13 +412,21 @@ class DownloadRepository internal constructor(
             next.add(remaining)
             next.sortByDescending { it.updatedAt }
         }
-        _state.value = DownloadState(tasks = next, initialized = true)
+        val leftovers = if (target.exists() && remaining == null) {
+            // 与旧版无元数据的可续传页区分，只标记用户明确删除过的目录。
+            runCatching { File(target, CLEANUP_MARKER).createNewFile() }
+            current.cleanup + cid
+        } else current.cleanup - cid
+        _state.value = DownloadState(tasks = next, initialized = true, cleanup = leftovers)
         return failureMessage?.let { Result.failure(Exception(it)) } ?: Result.success(Unit)
     }
 
     /** 加入下载队列；区分新加入、已在下载/已完成与本地写盘失败。 */
     suspend fun enqueue(cid: Long, albumId: Long, title: String): EnqueueResult =
-        submitCommand { enqueueLocked(cid, albumId, title) }.await()
+        enqueue(DownloadRequest(cid, albumId, title))
+
+    suspend fun enqueue(request: DownloadRequest): EnqueueResult =
+        submitCommand { enqueueLocked(request.cid, request.albumId, request.title, request) }.await()
 
     /** 批量加入下载队列（单次提交，避免 UI 退出中断中段或为每话创建额外协程）。 */
     suspend fun enqueueAll(items: List<DownloadRequest>): BatchEnqueueResult {
@@ -406,7 +437,7 @@ class DownloadRepository internal constructor(
             var failed = 0
             var errorMessage: String? = null
             for (item in items) {
-                when (val result = enqueueLocked(item.cid, item.albumId, item.title)) {
+                when (val result = enqueueLocked(item.cid, item.albumId, item.title, item)) {
                     EnqueueResult.Added -> added++
                     EnqueueResult.AlreadyExists -> skipped++
                     is EnqueueResult.Failed -> {
@@ -419,9 +450,10 @@ class DownloadRepository internal constructor(
         }.await()
     }
 
-    private fun enqueueLocked(cid: Long, albumId: Long, title: String): EnqueueResult {
+    private fun enqueueLocked(cid: Long, albumId: Long, title: String, request: DownloadRequest? = null): EnqueueResult {
         val existing = readTask(cid)
         if (jobs[cid] != null) return EnqueueResult.AlreadyExists
+        if (existing == null && cid in _state.value.cleanup) return EnqueueResult.Failed("請先在下載管理清理殘留檔案")
         if (existing?.isDone == true) {
             try {
                 if (isCompleteOnDisk(cid, existing)) return EnqueueResult.AlreadyExists
@@ -439,6 +471,9 @@ class DownloadRepository internal constructor(
             cid = cid,
             albumId = albumId,
             title = title,
+            contentId = existing?.contentId,
+            chapterOrder = request?.chapterOrder ?: existing?.chapterOrder,
+            albumTitle = request?.albumTitle.orEmpty().ifBlank { existing?.albumTitle.orEmpty() },
             totalPages = existing?.totalPages ?: 0,
             scrambleId = existing?.scrambleId ?: 0,
             completed = validCompleted,
@@ -512,7 +547,7 @@ class DownloadRepository internal constructor(
         val task = readTask(cid) ?: return@withContext null
         if (task.totalPages <= 0) return@withContext null
         ComicRead(
-            id = cid,
+            id = task.contentId ?: cid,
             scrambleId = task.scrambleId,
             totalPage = task.totalPages,
             name = task.title,
@@ -535,8 +570,8 @@ class DownloadRepository internal constructor(
                 }
             } catch (_: CancellationException) {
                 finishFailedWorker(cid, owner, DownloadTask.STATUS_PAUSED)
-            } catch (_: Throwable) {
-                finishFailedWorker(cid, owner, DownloadTask.STATUS_FAILED)
+            } catch (e: Exception) {
+                finishFailedWorker(cid, owner, DownloadTask.STATUS_FAILED, error = e.userMessage())
             }
         }
         jobs[cid] = worker
@@ -568,30 +603,6 @@ class DownloadRepository internal constructor(
         write()
     }
 
-    private fun validateManifest(comic: ComicRead): ManifestValidation {
-        if (comic.images.isEmpty()) {
-            return ManifestValidation.Invalid(EMPTY_MANIFEST_ERROR)
-        }
-        val sorted = comic.images.sortedBy { it.page }
-        val maxPage = sorted.last().page.coerceAtLeast(0)
-        val expectedTotal = maxOf(comic.totalPage.coerceAtLeast(0), maxPage)
-        if (comic.totalPage < 0) {
-            return ManifestValidation.Invalid(INVALID_MANIFEST_ERROR)
-        }
-        if (sorted.any { it.page <= 0 || it.image.isBlank() }) {
-            return ManifestValidation.Invalid(INVALID_MANIFEST_ERROR)
-        }
-        for (i in 1 until sorted.size) {
-            if (sorted[i].page == sorted[i - 1].page) {
-                return ManifestValidation.Invalid(INVALID_MANIFEST_ERROR)
-            }
-        }
-        if (expectedTotal <= 0 || sorted.size != expectedTotal || sorted.last().page != expectedTotal) {
-            return ManifestValidation.Invalid(INCOMPLETE_ERROR)
-        }
-        return ManifestValidation.Valid(pages = sorted, totalPages = expectedTotal)
-    }
-
     private suspend fun downloadChapter(cid: Long, albumId: Long, title: String, owner: Job) {
         val comic = comicRead(cid)
         val manifest = when (val validation = validateManifest(comic)) {
@@ -606,6 +617,9 @@ class DownloadRepository internal constructor(
                         cid = cid,
                         albumId = albumId,
                         title = title.ifBlank { comic.name.ifBlank { existing?.title.orEmpty() } },
+                        contentId = existing?.contentId,
+                        chapterOrder = existing?.chapterOrder,
+                        albumTitle = existing?.albumTitle.orEmpty(),
                         totalPages = total,
                         scrambleId = existing?.scrambleId ?: 0,
                         completed = countValidPages(cid, total),
@@ -621,7 +635,24 @@ class DownloadRepository internal constructor(
         }
         // 记下每页原图文件名：离线打开时要用它算分条数
         val keys = manifest.pages.map { imageKey(it.image) }
+        val previous = readTask(cid)
+        // 先移除已换源的旧页，再提交新键。中途退出时旧清单仍能正确重试。
+        writeIfOwned(cid, owner) {
+            previous?.keys?.forEachIndexed { index, old ->
+                val source = manifest.pages.getOrNull(index)?.image
+                // 旧版相对文件名未记录可比的远端身份。
+                if (old.isNotBlank() && keys.getOrNull(index) != old &&
+                    (source == null || source.startsWith("https://") || source.startsWith("http://"))
+                ) {
+                    val file = pageFile(cid, index + 1)
+                    if (file != null && !file.delete()) throw IOException("舊頁無法替換")
+                }
+            }
+        }
         var task = DownloadTask(
+            contentId = comic.id.takeIf { it > 0 },
+            chapterOrder = previous?.chapterOrder,
+            albumTitle = previous?.albumTitle.orEmpty(),
             cid = cid,
             albumId = albumId,
             title = title.ifBlank { comic.name },
@@ -686,8 +717,8 @@ class DownloadRepository internal constructor(
             finishFailedWorker(cid, owner, DownloadTask.STATUS_FAILED, lastAttemptedTask, INVALID_IMAGE_ERROR)
         } catch (e: IncompleteDownloadException) {
             finishFailedWorker(cid, owner, DownloadTask.STATUS_FAILED, lastAttemptedTask, e.message ?: INCOMPLETE_ERROR)
-        } catch (_: Throwable) {
-            finishFailedWorker(cid, owner, DownloadTask.STATUS_FAILED, lastAttemptedTask)
+        } catch (e: Exception) {
+            finishFailedWorker(cid, owner, DownloadTask.STATUS_FAILED, lastAttemptedTask, e.userMessage())
         }
     }
 
@@ -702,12 +733,13 @@ class DownloadRepository internal constructor(
         private const val META = "meta.json"
 
         internal const val META_WRITE_ERROR = "本地下載狀態保存失敗，請檢查儲存空間後重試"
+        private const val CLEANUP_MARKER = ".delete-pending"
         internal const val DELETE_ERROR = "刪除失敗，本地檔案仍保留"
-        internal const val INCOMPLETE_ERROR = "下載檔案不完整，請重試"
+        internal const val INCOMPLETE_ERROR = com.jmreader.data.model.INCOMPLETE_ERROR
         internal const val INVALID_IMAGE_ERROR = "下載的圖片無法解碼，請重試"
         internal const val EMPTY_PAGE_ERROR = "圖片下載結果為空，請重試"
-        internal const val EMPTY_MANIFEST_ERROR = "章節圖片清單為空，無法完成下載"
-        internal const val INVALID_MANIFEST_ERROR = "章節圖片清單異常，無法完成下載"
+        internal const val EMPTY_MANIFEST_ERROR = com.jmreader.data.model.EMPTY_MANIFEST_ERROR
+        internal const val INVALID_MANIFEST_ERROR = com.jmreader.data.model.INVALID_MANIFEST_ERROR
 
         /** 同時下載的章節數上限，避免「下載全部」一次起幾十個協程。 */
         private const val MAX_PARALLEL_CHAPTERS = 2

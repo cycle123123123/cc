@@ -1,5 +1,6 @@
 package com.jmreader.data.page
 
+import kotlinx.coroutines.sync.withPermit
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 
@@ -25,7 +26,7 @@ import kotlinx.coroutines.withContext
  */
 internal class PageLoader(
     private val pageCache: PageCache,
-    private val localPage: (Long, Int) -> File?,
+    private val localPage: (Long, Int, String) -> File?,
     private val fetchBytes: suspend (String) -> ByteArray,
 ) {
 
@@ -37,37 +38,53 @@ internal class PageLoader(
         scrambleId: Long,
         targetWidth: Int,
     ): Bitmap = withContext(Dispatchers.IO) {
-        suspend fun decode(bytes: ByteArray): Bitmap = decodePageBytes(
-            url = url,
-            targetWidth = targetWidth,
-            loadBytes = { bytes },
-            readBounds = { bytes ->
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                bounds.outWidth to bounds.outHeight
-            },
-            decodeBitmap = { bytes, sample ->
-                val options = BitmapFactory.Options().apply {
-                    inSampleSize = sample
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
-                }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-                    ?: throw JmException.Parse(IOException("圖片解碼失敗"))
-            },
-            descramble = { bitmap, key ->
-                ImageDescrambler.decode(bitmap, aid, scrambleId, key)
-            },
-            recycle = { bitmap ->
-                if (!bitmap.isRecycled) bitmap.recycle()
-            },
-        )
+        suspend fun decode(bytes: ByteArray): Bitmap = decodeSlots.withPermit {
+            var originalHeight = 0
+            decodePageBytes(
+                url = url,
+                targetWidth = targetWidth,
+                loadBytes = { bytes },
+                readBounds = { bytes ->
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    originalHeight = bounds.outHeight
+                    bounds.outWidth to bounds.outHeight
+                },
+                decodeBitmap = { bytes, sample ->
+                    val options = BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+                        ?: throw JmException.Parse(IOException("圖片解碼失敗"))
+                },
+                descramble = { bitmap, key ->
+                    ImageDescrambler.decode(bitmap, aid, scrambleId, key, originalHeight)
+                },
+                recycle = { bitmap ->
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                },
+            )
+        }
         currentCoroutineContext().ensureActive()
-        val local = localPage(cid, page)
-        if (local != null) decode(local.readBytes())
-        else pageCache.decodeOrFetch(cid, page, { fetchBytes(url) }, ::decode)
+        val local = localPage(cid, page, url)
+        if (local != null) {
+            com.jmreader.core.runCatchingCancellable { decode(local.readBytes()) }
+                .onSuccess { return@withContext it }
+                .onFailure { if (!url.startsWith("https://") && !url.startsWith("http://")) throw it }
+        }
+        currentCoroutineContext().ensureActive()
+        pageCache.decodeOrFetch(cid, page, {
+            if (url.startsWith("local:")) throw IOException("離線檔案遺失")
+            fetchBytes(url)
+        }, ::decode)
     }
 
     internal companion object {
+        // 同时限制预览、切话动画中新旧 store 及正文的解码峰值。
+        private val decodeSlots = kotlinx.coroutines.sync.Semaphore(
+            (Runtime.getRuntime().maxMemory() / (128L * 1024 * 1024)).coerceIn(1, 3).toInt(),
+        )
         const val MAX_DECODE_PIXELS = 6_000_000L
 
         internal fun computeSampleSize(
@@ -82,7 +99,7 @@ internal class PageLoader(
             while (true) {
                 val width = srcWidth / sample
                 val height = srcHeight / sample
-                val withinWidth = width / 2 < targetWidth
+                val withinWidth = width / 2 < targetWidth.coerceAtLeast(1)
                 val withinPixels = width.toLong() * height <= maxDecodePixels
                 if (withinWidth && withinPixels) break
                 sample *= 2
@@ -116,7 +133,8 @@ internal class PageLoader(
             }
 
             val cleanUrl = url.substringBefore('?')
-            if (cleanUrl.endsWith(".gif", ignoreCase = true)) {
+            val gif = bytes.size >= 6 && (String(bytes, 0, 6, Charsets.US_ASCII) in setOf("GIF87a", "GIF89a"))
+            if (gif || cleanUrl.endsWith(".gif", ignoreCase = true)) {
                 return bitmap
             }
 

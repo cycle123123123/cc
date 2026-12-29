@@ -89,34 +89,52 @@ internal fun CategoryTab(
         }
     }
 
-    // 手动刷新（按钮/失败重试）：立即请求并刷新保鲜时间戳
+    var fetchingTree by remember(state) { androidx.compose.runtime.mutableStateOf(false) }
+    suspend fun loadTree() {
+        if (fetchingTree) return
+        fetchingTree = true
+        try {
+            runCatchingCancellable {
+                repo.categories().categories.filter { it.slug.isNotBlank() }.ifEmpty {
+                    throw com.jmreader.data.model.JmException.Parse()
+                }
+            }.onSuccess { fresh ->
+                categories = fresh
+                loadError = null
+                state.categoriesAt = System.currentTimeMillis()
+                if (fresh.none { it.slug == slug }) slug = fresh.first().slug
+            }.onFailure { loadError = it.userMessage() }
+        } finally {
+            fetchingTree = false
+        }
+    }
+
     suspend fun refreshNow() {
+        if (fetchingTree) return
+        val previous = slug
+        if (slug.isBlank() || loadError != null) loadTree()
+        // 新 slug 由下方 LaunchedEffect 统一发起首屏请求。
+        if (slug.isBlank() || slug != previous || loadError != null) return
         state.refreshNow { params, page -> fetchCategoryPage(params, page) }
     }
 
     LaunchedEffect(isActive) {
-        if (!isActive) return@LaunchedEffect
-        val stale = RefreshPolicy.isStale(
-            state.categoriesAt,
-            System.currentTimeMillis(),
-            RefreshPolicy.ListTtlMs,
-        )
-        if (categories.isNotEmpty() && !stale) return@LaunchedEffect
-        runCatchingCancellable { repo.categories() }
-            .onSuccess { response ->
-                categories = response.categories.filter { it.slug.isNotBlank() }
-                state.categoriesAt = System.currentTimeMillis()
-                if (slug.isBlank()) slug = categories.firstOrNull()?.slug.orEmpty()
-            }
-            .onFailure { loadError = it.userMessage() }
+        if (isActive && (categories.isEmpty() || RefreshPolicy.isStale(
+                state.categoriesAt, System.currentTimeMillis(), RefreshPolicy.ListTtlMs,
+            ))) loadTree()
     }
 
     // 首行移出视口时自动收起筛选，滚回顶部（首行可见）时自动展开
     LaunchedEffect(gridState) {
-        snapshotFlow { gridState.firstVisibleItemIndex == 0 }
-            .collect { atTop ->
-                if (filtersOpen != atTop) filtersOpen = atTop
+        snapshotFlow {
+            when {
+                gridState.firstVisibleItemIndex > 0 -> false
+                !gridState.canScrollBackward -> true
+                else -> null
             }
+        }.collect { open ->
+            if (open != null && filtersOpen != open) filtersOpen = open
+        }
     }
 
     // 只在真的切换主分类时清空子分类；从别的 tab 切回来时保留用户的选择

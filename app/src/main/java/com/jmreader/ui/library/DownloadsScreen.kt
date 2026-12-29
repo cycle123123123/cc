@@ -59,6 +59,27 @@ fun DownloadsScreen(onBack: () -> Unit, onRead: (DownloadTask) -> Unit = {}) {
     // 首次進入才觸發後台一次性掃描；未就緒前顯示讀取中，不閃假空列表
     LaunchedEffect(downloads) { downloads.ensureInitialized() }
 
+    val pendingDelete = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<DownloadTask?>(null) }
+    pendingDelete.value?.let { target ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingDelete.value = null },
+            title = { Text("刪除本機下載？") },
+            text = { Text(target.title) },
+            dismissButton = { TextButton(onClick = { pendingDelete.value = null }) { Text("取消") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDelete.value = null
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        ensureActive()
+                        downloads.delete(target.cid).onFailure {
+                            pendingDelete.value = target
+                            toast(it.message ?: DownloadRepository.DELETE_ERROR, long = true)
+                        }
+                    }
+                }) { Text("刪除") }
+            },
+        )
+    }
     Scaffold(
         containerColor = IosGroupedBg,
         topBar = { IosNavigationBar(title = "下載管理", onBack = onBack) },
@@ -79,7 +100,7 @@ fun DownloadsScreen(onBack: () -> Unit, onRead: (DownloadTask) -> Unit = {}) {
                     )
                 }
             }
-            tasks.isEmpty() -> {
+            tasks.isEmpty() && state.cleanup.isEmpty() -> {
                 Column(
                     modifier = Modifier.fillMaxSize().padding(padding),
                     verticalArrangement = Arrangement.Center,
@@ -94,6 +115,11 @@ fun DownloadsScreen(onBack: () -> Unit, onRead: (DownloadTask) -> Unit = {}) {
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    items(items = state.cleanup.sorted(), key = { "remaining-$it" }) { cid ->
+                        TextButton(onClick = {
+                            pendingDelete.value = DownloadTask(cid, cid, "殘留檔案 $cid", 0)
+                        }) { Text("下載 $cid 有殘留檔案，點擊清理") }
+                    }
                     items(items = tasks, key = { it.cid }) { task ->
                         DownloadRow(
                             task = task,
@@ -113,14 +139,7 @@ fun DownloadsScreen(onBack: () -> Unit, onRead: (DownloadTask) -> Unit = {}) {
                                     }
                                 }
                             },
-                            onDelete = {
-                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                    ensureActive()
-                                    downloads.delete(task.cid).onFailure {
-                                        toast(it.message ?: DownloadRepository.DELETE_ERROR, long = true)
-                                    }
-                                }
-                            },
+                            onDelete = { pendingDelete.value = task },
                             onRead = {
                                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
                                     ensureActive()
@@ -166,7 +185,7 @@ private fun DownloadRow(
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Text(
-            text = task.title.ifBlank { "章節 ${task.cid}" },
+            text = com.jmreader.ui.detail.chapterLabel(task.albumTitle, task.title.ifBlank { "章節 ${task.cid}" }),
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
             color = IosLabelPrimary,

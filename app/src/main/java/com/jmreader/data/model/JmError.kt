@@ -15,7 +15,9 @@ sealed class JmException(message: String, cause: Throwable? = null) : Exception(
     /** 响应解密失败（时间戳或密钥不匹配）。 */
     class Decrypt(cause: Throwable? = null) : JmException("數據解密失敗", cause)
 
-    /** JSON 结构不符合预期。 */
+    class Unconfirmed : JmException("操作未獲確認，請重新整理")
+    class InProgress : JmException("操作進行中")
+    class Manifest(val reason: String) : JmException(reason)
     class Parse(cause: Throwable? = null) : JmException("數據解析失敗", cause)
 }
 
@@ -23,11 +25,14 @@ sealed class JmException(message: String, cause: Throwable? = null) : Exception(
 fun Throwable.userMessage(): String = when (this) {
     is JmException.Auth -> "登入已過期，請重新登入"
     is JmException.Network -> "網路連線失敗，請檢查網路"
+    is JmException.Unconfirmed -> "操作未獲確認，請重新整理"
+    is JmException.InProgress -> "操作進行中"
     is JmException.Api -> "介面錯誤（$code）"
     is JmException.Decrypt -> "資料解析失敗"
+    is JmException.Manifest -> reason
     is JmException.Parse -> "資料格式異常"
     is java.net.UnknownHostException -> "無法連上伺服器，請檢查網路或線路"
     is java.net.SocketTimeoutException -> "連線逾時，請稍後重試"
-    is java.io.IOException -> "網路連線失敗，請檢查網路"
+    is java.io.IOException -> "讀寫失敗，請檢查儲存空間或連線"
     else -> "發生未知錯誤"
 }

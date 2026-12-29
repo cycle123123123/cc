@@ -153,8 +153,8 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                     )
                     val preview = remember(file.absolutePath) {
                         runCatching {
-                            file.readLines().dropWhile { !it.startsWith("java") && !it.contains("Exception") }
-                                .firstOrNull()?.trim()
+                            file.useLines { lines -> lines.take(30)
+                                .firstOrNull { it.matches(Regex("""[\w.$]+(?:Exception|Error)""")) } }
                         }.getOrNull()
                     }
                     Text(

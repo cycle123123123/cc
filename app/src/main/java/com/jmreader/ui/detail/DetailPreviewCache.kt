@@ -9,6 +9,8 @@ internal class DetailPreviewCache(clock: () -> Long = System::currentTimeMillis)
 
     private val entries = TtlCache<Key, DetailPreviewState<Bitmap>>(2, 60_000L, clock)
 
+    fun clear() = entries.clear()
+
     fun get(key: Key) = entries.get(key)
 
     fun put(key: Key, preview: DetailPreviewState<Bitmap>) {

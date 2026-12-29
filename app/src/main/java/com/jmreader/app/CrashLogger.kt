@@ -57,7 +57,13 @@ object CrashLogger {
         crashes.forEach { file ->
             appendLine()
             appendLine("=== ${file.name} ===")
-            appendLine(runCatching { file.readText() }.getOrDefault("<讀取失敗>"))
+            appendLine(runCatching {
+                file.bufferedReader().use { reader ->
+                    val buffer = CharArray(12_000)
+                    val count = reader.read(buffer).coerceAtLeast(0)
+                    safeFrames(String(buffer, 0, count))
+                }
+            }.getOrDefault("<讀取失敗>"))
         }
     }
 
@@ -69,17 +75,9 @@ object CrashLogger {
             appendLine("版本: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
             appendLine("裝置: ${Build.MANUFACTURER} ${Build.MODEL}")
             appendLine("系統: Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
-            appendLine("線程: ${thread.name}")
+            appendLine("線程: ${thread.id}")
             appendLine()
-            appendLine(error.stackTraceToString())
-            var cause = error.cause
-            var depth = 1
-            while (cause != null && depth <= 3) {
-                appendLine()
-                appendLine("Caused by [$depth]: ${cause.stackTraceToString()}")
-                cause = cause.cause
-                depth++
-            }
+            appendLine(safeTrace(error))
         }
         runCatching { File(dir, name).writeText(text) }
         // 只保留最近 10 條，避免無限長大
@@ -95,3 +93,19 @@ object CrashLogger {
     private fun stamp(millis: Long): String =
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(millis))
 }
+
+private val frame = Regex("""at [\w.$/<>-]+\([\w.:-]+(?: Source)?\)""")
+private val errorType = Regex("""[\w.$]+(?:Exception|Error)""")
+internal fun safeFrames(text: String): String = text.lineSequence().map(String::trim)
+    .filter { frame.matches(it) || errorType.matches(it) }
+    .take(80).joinToString("\n").take(10_000)
+
+internal fun safeTrace(error: Throwable): String = buildString {
+    val seen = java.util.IdentityHashMap<Throwable, Boolean>()
+    var current: Throwable? = error
+    while (current != null && seen.size < 4 && seen.put(current, true) == null) {
+        appendLine(current.javaClass.name)
+        current.stackTrace.take(24).forEach { appendLine("at $it") }
+        current = current.cause
+    }
+}.let(::safeFrames)

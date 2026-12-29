@@ -30,8 +30,12 @@ class ReadingStatsTest {
     }
 
     @Test
-    fun `todayKey is stable within the same millisecond`() {
-        val now = 1_763_500_000_000L
-        assertEquals(ReadingStats.todayKey(now), ReadingStats.todayKey(now))
+    fun `todayKey tracks local date across midnight`() {
+        val now = java.util.Calendar.getInstance().apply {
+            clear()
+            set(2026, 0, 2, 0, 0, 0)
+        }.timeInMillis
+        assertEquals(20455, ReadingStats.todayKey(now))
+        assertEquals(20454, ReadingStats.todayKey(now - 1))
     }
 }

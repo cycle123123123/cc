@@ -1,5 +1,6 @@
 package com.jmreader.data.download
 
+import kotlinx.coroutines.flow.first
 import com.jmreader.data.model.ComicRead
 import com.jmreader.data.model.PageImage
 
@@ -801,7 +802,7 @@ class DownloadRepositoryTest {
         )
 
         repo.awaitReady()
-        repo.delete(1)
+        assertTrue(repo.delete(1).isFailure)
 
         assertEquals(1, scans.get())
         assertNull(repo.get(1))
@@ -1434,9 +1435,8 @@ class DownloadRepositoryTest {
                     worker2Done.await()
                 }
             }
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-            while (repo.get(2)?.isDone != true && System.nanoTime() < deadline) {
-                Thread.yield()
+            runBlocking {
+                withTimeout(5000) { repo.state.first { state -> state.tasks.any { it.cid == 2L && it.isDone } } }
             }
 
             assertEquals(
@@ -1965,4 +1965,39 @@ class DownloadRepositoryTest {
             PageImage(2, "$cid-2.jpg"),
         ),
     )
+
+    @Test fun changedRemoteKeyRequiresReplacementButHostChangeDoesNot() = runTest {
+        val old = DownloadTask(810, 81, "1", 2, completed = 2, keys = listOf("keep","old"),
+            status = DownloadTask.STATUS_PAUSED, albumTitle = "Book", chapterOrder = 1)
+        writeMetaFile(old)
+        for (page in 1..2) File(tmp.root, "810/$page.bin").writeBytes(byteArrayOf(1))
+        val calls = mutableListOf<String>()
+        val repo = DownloadRepository(tmp.root, backgroundScope, { ComicRead(
+            id = 811, totalPage = 2, images = listOf(PageImage(1, "https://other.org/keep.jpg?ts=2"),
+                PageImage(2, "https://other.org/new.jpg"))
+        ) }, { calls.add(it); byteArrayOf(2) }, StandardTestDispatcher(testScheduler))
+        repo.resume(810).getOrThrow()
+        runCurrent()
+        assertEquals(listOf("https://other.org/new.jpg"), calls)
+        assertEquals(811L, repo.localComicRead(810)?.id)
+        assertEquals(1, repo.get(810)?.chapterOrder)
+        assertEquals("Book", repo.get(810)?.albumTitle)
+        assertNull(repo.readablePage(810, 2, "https://other.org/old.jpg"))
+        assertEquals(2, repo.readablePage(810, 2, "https://other.org/new.jpg")?.readBytes()?.single()?.toInt())
+    }
+
+    @Test fun cleanupRemainsRetryableAfterMetadataLossAndRestart() = runTest {
+        val folder = File(tmp.root,"851").apply { mkdirs() }
+        File(folder, "1.bin").writeBytes(byteArrayOf(1))
+        val broken = DownloadRepository(tmp.root, backgroundScope, ::comic, { byteArrayOf(1) },
+            StandardTestDispatcher(testScheduler), deleteDir = { false })
+        assertTrue(broken.delete(851).isFailure)
+        val repo = DownloadRepository(tmp.root, backgroundScope, ::comic, { byteArrayOf(1) },
+            StandardTestDispatcher(testScheduler))
+        repo.awaitReady()
+        assertEquals(setOf(851L),repo.state.value.cleanup)
+        assertTrue(repo.enqueue(851, 82, "1") is EnqueueResult.Failed)
+        assertTrue(repo.delete(851).isSuccess)
+        assertTrue(repo.state.value.cleanup.isEmpty())
+    }
 }

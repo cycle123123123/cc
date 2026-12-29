@@ -29,6 +29,17 @@ object ScrambleParams {
      * 目标图的分条顺序：源图从下往上取。
      * 源图最后一条多出 remainder 像素，倒序后成为目标图的第一条。
      */
+    fun scaledStripPlan(originalHeight: Int, height: Int, segments: Int): List<Strip> {
+        if (originalHeight <= 0 || originalHeight == height) return stripPlan(height, segments)
+        // BitmapFactory 下采样取像素中心。恰落在半行的边界归下一条，
+        // 向上舍入会把后一条的第一行夹到上一条末尾（API 28 PNG 实测）。
+        fun edge(y: Int) = ((y.toLong() * height + (originalHeight - 1) / 2) / originalHeight).toInt()
+        return stripPlan(originalHeight, segments).mapNotNull {
+            val top = edge(it.srcTop)
+            Strip(top, edge(it.srcTop + it.height) - top).takeIf { strip -> strip.height > 0 }
+        }
+    }
+
     fun stripPlan(height: Int, segments: Int): List<Strip> {
         if (segments <= 1 || height <= 0) return listOf(Strip(0, height))
         val strip = height / segments

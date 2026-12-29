@@ -33,16 +33,16 @@ class AppContainer(context: Context) {
         FavoriteCovers(context.applicationContext, repository)
     }
 
-    val downloads: DownloadRepository = DownloadRepository.of(context)
+    val downloads by lazy { DownloadRepository.of(context.applicationContext) }
 
     val readingHistory: ReadingHistory = ReadingHistory.of(context)
 
-    val readingStats: ReadingStats = ReadingStats.of(context)
+    val readingStats by lazy { ReadingStats.of(context.applicationContext) }
 
     /** 收藏追更（只查韓漫連載）。 */
-    val favoriteWatch: FavoriteWatch = FavoriteWatch.of(context)
+    val favoriteWatch by lazy { FavoriteWatch.of(context.applicationContext) }
 
-    val searchHistory: SearchHistory = SearchHistory.of(context)
+    val searchHistory by lazy { SearchHistory.of(context.applicationContext) }
 
     val updateChecker: UpdateChecker = UpdateChecker.of(context)
 

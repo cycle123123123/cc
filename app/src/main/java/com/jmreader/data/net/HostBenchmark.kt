@@ -3,7 +3,7 @@ package com.jmreader.data.net
 import com.jmreader.core.JmConfig
 import com.jmreader.core.JmCrypto
 import com.jmreader.core.awaitResponse
-import com.jmreader.data.JmRepository
+import com.jmreader.core.runCatchingCancellable
 import com.jmreader.data.model.AppSetting
 
 import java.util.concurrent.TimeUnit
@@ -45,7 +45,7 @@ class HostBenchmark(
 
     suspend fun probe(base: String): Probe {
         val started = System.currentTimeMillis()
-        val setting = runCatching {
+        val setting = runCatchingCancellable {
             val ts = System.currentTimeMillis() / 1000
             val request = Request.Builder()
                 .url(base + "setting?lang=" + JmConfig.DEFAULT_LANG)

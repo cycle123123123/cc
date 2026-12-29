@@ -60,6 +60,7 @@ import kotlinx.coroutines.withContext
 import com.jmreader.core.runCatchingCancellable
 
 import coil.imageLoader
+@OptIn(coil.annotation.ExperimentalCoilApi::class)
 @Composable
 fun LibraryScreen(
     repo: JmRepository,
@@ -67,6 +68,7 @@ fun LibraryScreen(
     onStats: () -> Unit,
     onDiagnostics: () -> Unit,
     onOpen: (Long) -> Unit,
+    onHistory: (com.jmreader.data.local.LastRead) -> Unit,
     onDownloads: () -> Unit,
     onBlocks: () -> Unit,
     onCheckUpdate: () -> Unit,
@@ -132,6 +134,7 @@ fun LibraryScreen(
                     onStats = onStats,
                     onDiagnostics = onDiagnostics,
                     onOpen = onOpen,
+                    onHistory = onHistory,
                     onDownloads = onDownloads,
                     onBlocks = onBlocks,
                     onClearCache = { openCacheDialog() },
@@ -147,6 +150,7 @@ fun LibraryScreen(
                     onStats = onStats,
                     onDiagnostics = onDiagnostics,
                     onOpen = onOpen,
+                    onHistory = onHistory,
                     onDownloads = onDownloads,
                     onBlocks = onBlocks,
                     onClearCache = { openCacheDialog() },
@@ -213,6 +217,7 @@ private fun LoggedOutLibrary(
     onStats: () -> Unit,
     onDiagnostics: () -> Unit,
     onOpen: (Long) -> Unit,
+    onHistory: (com.jmreader.data.local.LastRead) -> Unit,
     onDownloads: () -> Unit,
     onBlocks: () -> Unit,
     onClearCache: () -> Unit,
@@ -251,7 +256,7 @@ private fun LoggedOutLibrary(
                     versionName = com.jmreader.BuildConfig.VERSION_NAME,
                 )
             }
-            localHistoryEntries(repo, localHistory, onOpen) { showClearConfirm = true }
+            localHistoryEntries(repo, localHistory, onHistory) { showClearConfirm = true }
         },
     )
 

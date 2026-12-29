@@ -1,5 +1,6 @@
 package com.jmreader.ui.reader
 
+import com.jmreader.data.model.userMessage
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -39,7 +40,7 @@ class ReaderSessionState(
         loadedCid = null
         error = null
 
-        val local = container.downloads.localComicRead(cid)
+        val local = runCatchingCancellable { container.downloads.localComicRead(cid) }.getOrNull()
         if (local != null) {
             read = local
             loadedCid = cid
@@ -52,7 +53,7 @@ class ReaderSessionState(
             }
             .onFailure { throwable ->
                 // 有本地数据时静默忽略线上失败，继续用离线版本
-                if (local == null) error = throwable.message ?: "載入失敗"
+                if (local == null) error = throwable.userMessage()
             }
     }
 }

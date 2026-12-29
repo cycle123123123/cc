@@ -20,7 +20,7 @@ internal suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutin
     enqueue(
         object : Callback {
             override fun onResponse(call: Call, response: Response) {
-                cont.resume(response) { response.close() }
+                cont.resume(response) { _, value, _ -> value.close() }
             }
 
             override fun onFailure(call: Call, e: IOException) {

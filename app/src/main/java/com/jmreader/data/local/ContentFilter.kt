@@ -63,10 +63,10 @@ class Matcher(rules: BlockRules) {
     private val favoriteAlbums: Set<String> =
         if (rules.hideFavoritedAlbums) rules.favoritedAlbums.toHashSet() else emptySet()
 
-    private val favoriteAuthors: List<String> = if (rules.hideFavoritedAuthors) {
-        rules.favoritedAuthors.mapNotNull { it.trim().lowercase().takeIf(String::isNotEmpty) }
+    private val favoriteAuthors: Set<String> = if (rules.hideFavoritedAuthors) {
+        rules.favoritedAuthors.mapNotNull { it.trim().lowercase().takeIf(String::isNotEmpty) }.toSet()
     } else {
-        emptyList()
+        emptySet()
     }
 
     fun matches(
@@ -83,9 +83,7 @@ class Matcher(rules: BlockRules) {
 
         val lowerAuthor = author.lowercase()
         if (favoriteAuthors.isNotEmpty() && lowerAuthor.isNotEmpty()) {
-            for (favorite in favoriteAuthors) {
-                if (lowerAuthor.contains(favorite) || favorite.contains(lowerAuthor)) return true
-            }
+            if (splitFavoriteAuthors(lowerAuthor).any { it in favoriteAuthors }) return true
         }
         if (authors.isNotEmpty()) {
             for (blocked in authors) {
@@ -480,7 +478,7 @@ class ContentFilter internal constructor(
         fun matches(album: AlbumBrief, rules: BlockRules): Boolean = matches(
             id = album.id,
             name = album.name,
-            author = album.author,
+            author = album.localAuthors.takeIf { it.isNotEmpty() }?.joinToString("、") ?: album.author,
             category = album.category?.title,
             tags = emptyList(),
             rules = rules,

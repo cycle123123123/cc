@@ -1,5 +1,6 @@
 package com.jmreader.ui.search
 
+import androidx.compose.foundation.layout.imePadding
 import android.content.ClipboardManager
 import android.content.Context
 
@@ -88,12 +89,14 @@ fun SearchScreen(
     var clipboardDismissed by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        val raw = clipboard?.primaryClip
+        val clip = runCatching { clipboard?.primaryClip }.getOrNull() ?: return@LaunchedEffect
+        if (clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE", false) == true) return@LaunchedEffect
+        val raw = clip
             ?.takeIf { it.itemCount > 0 }
             ?.getItemAt(0)
-            ?.coerceToText(context)
+            ?.text
             ?.toString()
-        val id = raw?.let(::extractJmId)
+        val id = raw?.let(::clipboardJmId)
         if (id != null && id != parseJmId(state.query)) clipboardId = id
     }
 
@@ -150,7 +153,7 @@ fun SearchScreen(
 
     Column(
         modifier = Modifier
-            .fillMaxSize()
+            .fillMaxSize().imePadding()
             .background(IosGroupedBg)
             .statusBarsPadding(),
     ) {

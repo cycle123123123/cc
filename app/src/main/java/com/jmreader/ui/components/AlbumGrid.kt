@@ -84,6 +84,7 @@ fun AlbumGrid(
     error: String? = null,
     hasMore: Boolean = false,
     onLoadMore: (() -> Unit)? = null,
+    pagingOwner: Any? = null,
     onLongClick: ((AlbumBrief) -> Unit)? = null,
     applyBlockFilter: Boolean = true,
     showMeta: Boolean = true,
@@ -109,10 +110,11 @@ fun AlbumGrid(
         enabled = showMeta,
     )
 
-    if (onLoadMore != null && albums.isNotEmpty()) {
+    if (onLoadMore != null && shown.isNotEmpty()) {
         OnBottomReached(
             gridState = state,
             enabled = !loading && error == null && hasMore,
+            owner = pagingOwner,
             onLoadMore = onLoadMore,
         )
     }
@@ -126,6 +128,15 @@ fun AlbumGrid(
         modifier = modifier,
     ) {
         header()
+        if (albums.isNotEmpty() && shown.isEmpty() && !loading && error == null) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                    if (hasMore && onLoadMore != null) {
+                        Button(onClick = onLoadMore) { Text("本頁已全部屏蔽，載入下一頁") }
+                    } else Text("全部結果已被屏蔽")
+                }
+            }
+        }
 
         items(items = shown, key = { it.id }) { album ->
             val id = album.id

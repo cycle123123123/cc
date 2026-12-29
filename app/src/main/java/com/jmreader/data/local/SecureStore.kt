@@ -20,14 +20,21 @@ object SecureStore {
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private const val IV_SIZE = 12
 
+    @Synchronized
     fun encrypt(plain: String): String? = runCatching {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key())
+        try {
+            cipher.init(Cipher.ENCRYPT_MODE, key())
+        } catch (_: android.security.keystore.KeyPermanentlyInvalidatedException) {
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS)
+            cipher.init(Cipher.ENCRYPT_MODE, key())
+        }
         val iv = cipher.iv
         val cipherText = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
         Base64.encodeToString(iv + cipherText, Base64.NO_WRAP)
     }.getOrNull()
 
+    @Synchronized
     fun decrypt(encoded: String): String? = runCatching {
         val raw = Base64.decode(encoded, Base64.DEFAULT)
         val iv = raw.copyOfRange(0, IV_SIZE)

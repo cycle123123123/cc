@@ -4,6 +4,7 @@ import com.jmreader.data.model.FavoritePage
 import com.jmreader.data.model.FavoriteToggleResult
 import com.jmreader.data.model.HistoryPage
 import com.jmreader.data.model.SimpleResult
+import com.jmreader.data.model.JmException
 
 import kotlinx.serialization.json.Json
 /**
@@ -35,8 +36,22 @@ internal class AccountApi(
     /** 收藏 / 取消收藏（toggle），返回 type = add / remove。 */
     suspend fun toggleFavorite(aid: Long): FavoriteToggleResult {
         val body = authedForm("favorite", mapOf("aid" to aid.toString()))
-        return runCatching { json.decodeFromString(FavoriteToggleResult.serializer(), body) }
-            .getOrElse { FavoriteToggleResult() }
+        val result = checkedResult(body)
+        if (result.type !in setOf("add", "remove")) throw JmException.Unconfirmed()
+        return FavoriteToggleResult(result.status, result.type, result.msg)
+    }
+
+    private fun checkedResult(body: String): SimpleResult {
+        val result = try {
+            json.decodeFromString(SimpleResult.serializer(), body)
+        } catch (e: IllegalArgumentException) {
+            throw JmException.Parse(e)
+        }
+        if (result.status.isBlank()) throw JmException.Parse()
+        if (result.status.lowercase() !in setOf("ok", "success", "200")) {
+            throw JmException.Unconfirmed()
+        }
+        return result
     }
 
     suspend fun addFavoriteFolder(name: String): SimpleResult =
@@ -53,17 +68,17 @@ internal class AccountApi(
 
     private suspend fun folderOperation(form: Map<String, String>): SimpleResult {
         val body = authedForm("favorite_folder", form)
-        return runCatching { json.decodeFromString(SimpleResult.serializer(), body) }.getOrElse { SimpleResult() }
+        return checkedResult(body)
     }
 
     suspend fun deleteComment(commentId: String): SimpleResult {
         val body = authedForm("comment_delete", mapOf("comment_id" to commentId))
-        return runCatching { json.decodeFromString(SimpleResult.serializer(), body) }.getOrElse { SimpleResult() }
+        return checkedResult(body)
     }
 
     /** 点赞（切换）。接口为 POST like，form 里带 id。 */
     suspend fun toggleLike(aid: Long): Boolean {
-        authedForm("like", mapOf("id" to aid.toString()))
+        checkedResult(authedForm("like", mapOf("id" to aid.toString())))
         return true
     }
 
@@ -71,7 +86,11 @@ internal class AccountApi(
     suspend fun postComment(aid: Long, content: String, parentCommentId: String? = null): Boolean {
         val form = mutableMapOf("comment" to content, "aid" to aid.toString())
         if (!parentCommentId.isNullOrBlank()) form["comment_id"] = parentCommentId
-        authedForm("comment", form)
+        val body = authedForm("comment", form)
+        if (body.isNotBlank()) {
+            val obj = json.parseToJsonElement(body) as? kotlinx.serialization.json.JsonObject
+            if (obj?.containsKey("status") == true) checkedResult(body)
+        }
         return true
     }
 

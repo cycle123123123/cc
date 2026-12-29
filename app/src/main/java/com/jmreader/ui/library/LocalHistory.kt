@@ -66,7 +66,7 @@ internal fun LocalHistoryHeader(
 internal fun LazyGridScope.localHistoryEntries(
     repo: JmRepository,
     history: List<LastRead>,
-    onOpen: (Long) -> Unit,
+    onOpen: (LastRead) -> Unit,
     onClear: () -> Unit,
 ) {
     item(span = { GridItemSpan(maxLineSpan) }) {
@@ -86,7 +86,7 @@ internal fun LazyGridScope.localHistoryEntries(
             AlbumCard(
                 repo = repo,
                 album = entry.asAlbumBrief(),
-                onClick = { onOpen(entry.albumId) },
+                onClick = { onOpen(entry) },
                 badge = "第 ${entry.page + 1} 頁",
                 compact = true,
             )

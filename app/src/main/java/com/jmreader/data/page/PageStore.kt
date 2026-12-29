@@ -24,7 +24,7 @@ class PageStore(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val cache = object : LruCache<Int, Bitmap>(CACHE_BYTES) {
+    private val cache = object : LruCache<Int, Bitmap>(minOf(CACHE_BYTES.toLong(), Runtime.getRuntime().maxMemory() / 6).toInt()) {
         override fun sizeOf(key: Int, value: Bitmap): Int = value.byteCount
     }
     private val loads = PageLoads(

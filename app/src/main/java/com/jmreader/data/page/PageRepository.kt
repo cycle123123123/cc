@@ -22,6 +22,7 @@ internal class PageRepository(
     private val http: OkHttpClient,
     private val fetchBytes: suspend (String) -> ByteArray,
     private val comicRead: suspend (Long) -> ComicRead,
+    private val downloaded: (Long, com.jmreader.data.model.PageImage) -> Boolean = { _, _ -> false },
 ) {
 
     /** 下载原始字节（不做任何处理），供离线下载使用。 */
@@ -40,17 +41,20 @@ internal class PageRepository(
 
     /** 预取下一话的前 3 页到磁盘缓存，切话时首屏不用等。 */
     suspend fun prefetchChapter(cid: Long) = withContext(Dispatchers.IO) {
-        val comic = runCatchingCancellable { comicRead(cid) }.getOrNull() ?: return@withContext
+        val comic = runCatchingCancellable { comicRead(cid) }.getOrNull() ?: return@withContext false
+        var complete = comic.images.isNotEmpty()
         comic.images.take(3).forEach { page ->
             currentCoroutineContext().ensureActive()
-            if (pageCache.read(cid, page.page) == null) {
+            if (!downloaded(cid, page) && pageCache.read(cid, page.page) == null) {
                 runCatchingCancellable {
                     val bytes = fetchBytes(page.image)
                     currentCoroutineContext().ensureActive()
-                    pageCache.write(cid, page.page, bytes)
-                }
+                    check(bytes.isNotEmpty())
+                    check(pageCache.write(cid, page.page, bytes))
+                }.onFailure { complete = false }
             }
         }
+        complete
     }
 
     /** 下载并还原一页。优先读本地下载文件，其次读页面缓存，最后走网络。 */

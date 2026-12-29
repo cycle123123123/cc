@@ -81,6 +81,14 @@ class ContentFilterTest {
     }
 
     @Test
+    fun `derived authors match complete tokens only`() {
+        val on = matcher(hideAuthors = true, favoritedAuthors = listOf("J", "Alice Smith"))
+        assertFalse(on.matches("1", "book", "James", null, emptyList()))
+        assertFalse(on.matches("1", "book", "Alice", null, emptyList()))
+        assertTrue(on.matches("1", "book", "Alice Smith、Bob", null, emptyList()))
+    }
+
+    @Test
     fun `favorited author matching respects the toggle`() {
         val on = matcher(hideAuthors = true, favoritedAuthors = listOf("作者A"))
         assertTrue(on.matches("1", "标题", "作者A", null, emptyList()))

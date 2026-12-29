@@ -6,7 +6,11 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import com.jmreader.data.model.userMessage
+import com.jmreader.ui.components.ErrorState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -28,23 +32,26 @@ internal fun TagTab(repo: JmRepository, state: TagState, onSearchTag: (String) -
     var blocks by state.blocks
     var loading by state.loading
 
-    LaunchedEffect(isActive) {
+    var error by remember(state) { mutableStateOf<String?>(null) }
+    var retry by remember(state) { mutableStateOf(0) }
+    LaunchedEffect(isActive, retry) {
         if (!isActive) return@LaunchedEffect
         val stale = RefreshPolicy.isStale(
             state.loadedAt,
             System.currentTimeMillis(),
             RefreshPolicy.ListTtlMs,
         )
-        if (blocks.isNotEmpty() && !stale) {
+        if (blocks.isNotEmpty() && !stale && retry == 0) {
             loading = false
             return@LaunchedEffect
         }
+        error = null
         loading = blocks.isEmpty()
         try {
             runCatchingCancellable { repo.categories() }.onSuccess {
                 blocks = it.blocks
                 state.loadedAt = System.currentTimeMillis()
-            }
+            }.onFailure { error = it.userMessage() }
         } finally {
             loading = false
         }
@@ -62,7 +69,10 @@ internal fun TagTab(repo: JmRepository, state: TagState, onSearchTag: (String) -
         verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        items(items = blocks, key = { it.title }) { block ->
+        if (error != null || blocks.isEmpty()) {
+            item { ErrorState(error ?: "暫無標籤", Modifier.fillMaxWidth()) { retry++ } }
+        }
+        itemsIndexed(items = blocks, key = { i, block -> "$i:${block.title}" }) { _, block ->
             TagGroupCard(block.title, block.content, IosLabelPrimary, Modifier.fillMaxWidth(), onSearchTag)
         }
     }

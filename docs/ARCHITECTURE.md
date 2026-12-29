@@ -119,7 +119,7 @@ Coil（OkHttp 共用连接池 + 200 MB 磁盘缓存）
 - **共享元素与全屏看图**：
   - 列表卡片 → 详情页：`CoverMotion` 以 `400ms` 进入 / `320ms` 返回飞入封面并叠加动态投影；加载期间由 `DetailLoadingSkeleton` 承接封面槽位避免闪烁。
   - 全屏看封面 / 内页预览：`FullscreenViewerMotion` 禁用系统 Dialog 动画并开启 edge-to-edge，`320ms` 展开 / `260ms` 收回；关闭时支持从缩放和平移后的当前矩形（`scaledViewerRect`）飞回对应缩略图。
-- **无 ViewModel**：`android:configChanges` 已覆盖旋转，状态挂在 `Screen` 实例或 `AppRoot` 上跨页保留。
+- **导航恢复**：旋转和主题变化由 Activity 直接处理。其余同进程配置重建时，仅用 Activity 级 `NavigationMemory` ViewModel 保留根标签、页面栈和入口参数。避免保存位图、旧转场坐标和网络请求，搜索词及阅读标题不写入系统 Bundle。页面业务状态仍由 `Screen` 和 `AppRoot` 持有。
 
 ## 关键可靠性设计
 

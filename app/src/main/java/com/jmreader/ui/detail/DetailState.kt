@@ -120,7 +120,7 @@ class DetailState(
             isFavorite = when (toggled.type) {
                 "add" -> true
                 "remove" -> false
-                else -> !isFavorite
+                else -> return Result.failure(com.jmreader.data.model.JmException.Parse())
             }
             container.contentFilter.recordFavorite(
                 albumId.toString(),
@@ -188,13 +188,16 @@ class DetailState(
         runCatchingCancellable { repo.voteComment(id) }
 
     suspend fun enqueueDownload(chapter: ChapterEntry): EnqueueResult =
-        container.downloads.enqueue(chapter.id, albumId, chapter.title)
+        container.downloads.enqueue(DownloadRequest(
+            chapter.id, albumId, chapter.title,
+            chapters.indexOfFirst { it.id == chapter.id }.takeIf { it >= 0 }, detail?.name.orEmpty(),
+        ))
 
     /** 一键把整本所有章节加入下载队列，区分新加入、跳过与写盘失败数量。 */
     suspend fun enqueueAllDownloads(): BatchEnqueueResult {
         if (chapters.isEmpty()) return BatchEnqueueResult(added = 0, skipped = 0, failed = 0)
         return container.downloads.enqueueAll(
-            chapters.map { DownloadRequest(it.id, albumId, it.title) },
+            chapters.mapIndexed { i, chapter -> DownloadRequest(chapter.id, albumId, chapter.title, i, detail?.name.orEmpty()) },
         )
     }
 
@@ -203,7 +206,7 @@ class DetailState(
         val album = detail ?: return EnqueueResult.AlreadyExists
         val first = chapters.firstOrNull()
         return if (first != null) {
-            container.downloads.enqueue(first.id, album.id, first.title)
+            enqueueDownload(first)
         } else {
             container.downloads.enqueue(album.id, album.id, album.name)
         }

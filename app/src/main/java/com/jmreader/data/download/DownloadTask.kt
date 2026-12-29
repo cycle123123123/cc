@@ -16,6 +16,9 @@ data class DownloadTask(
     val updatedAt: Long = 0,
     /** 可选的失败原因（仅用于展示与排查）；旧版 meta.json 缺省为 null。 */
     val error: String? = null,
+    val contentId: Long? = null,
+    val chapterOrder: Int? = null,
+    val albumTitle: String = "",
 ) {
     val isRunning: Boolean get() = status == STATUS_RUNNING
     val isDone: Boolean get() = status == STATUS_DONE

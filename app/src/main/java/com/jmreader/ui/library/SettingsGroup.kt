@@ -226,7 +226,7 @@ internal fun SettingsGroup(
                 },
                 onImport = {
                     showBackupDialog = false
-                    importLauncher.launch(arrayOf("application/json"))
+                    importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
                 },
                 onDismiss = { showBackupDialog = false },
             )

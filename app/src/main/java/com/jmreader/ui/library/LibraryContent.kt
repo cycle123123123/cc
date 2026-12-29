@@ -77,6 +77,7 @@ internal fun LibraryContent(
     member: Member,
     isSelected: Boolean,
     onOpen: (Long) -> Unit,
+    onHistory: (com.jmreader.data.local.LastRead) -> Unit,
     onDownloads: () -> Unit,
     onBlocks: () -> Unit,
     onStats: () -> Unit,
@@ -129,15 +130,18 @@ internal fun LibraryContent(
     }
 
     // 只在「收藏夹变了 / 首次进入 / 过了保鲜期」时请求，切回本页不重复拉
-    LaunchedEffect(isSelected, member.uid, accountSession, folderId, tab) {
+    val favoriteChange by repo.favoriteChanges.collectAsState()
+    LaunchedEffect(isSelected, member.uid, accountSession, folderId, tab, favoriteChange) {
         if (isSelected && tab == 0) {
+            if (state.seenFavoriteChange != favoriteChange) state.favoritesAt = 0
             state.loadFavoritesIfNeeded(
                 uid = member.uid,
                 accountSession = accountSession,
                 currentAccount = currentAccount,
-                onAuthError = { repo.auth.clearMember() },
+                onAuthError = { repo.auth.clearMember(accountSession) },
                 fetch = { page, fid -> repo.favorites(page, fid) },
             )
+            if (state.favoritesAt > 0) state.seenFavoriteChange = favoriteChange
         }
     }
 
@@ -147,7 +151,7 @@ internal fun LibraryContent(
                 uid = member.uid,
                 accountSession = accountSession,
                 currentAccount = currentAccount,
-                onAuthError = { repo.auth.clearMember() },
+                onAuthError = { repo.auth.clearMember(accountSession) },
                 fetch = { page -> repo.history(page) },
             )
         }
@@ -178,6 +182,7 @@ internal fun LibraryContent(
         loading = !firstScreen && paged.loading,
         error = if (firstScreen) null else paged.error,
         hasMore = cloudTab && paged.hasMore,
+        pagingOwner = paged,
         onLoadMore = if (!cloudTab) null else ({
             val activeTab = tab
             val active = paged
@@ -240,7 +245,7 @@ internal fun LibraryContent(
             }
 
             if (tab == 2) {
-                localHistoryEntries(repo, localHistory, onOpen) { showClearHistory = true }
+                localHistoryEntries(repo, localHistory, onHistory) { showClearHistory = true }
             } else {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     LazyRow(
@@ -316,11 +321,11 @@ internal fun LibraryContent(
                     }
                     paged.error != null && shown.isEmpty() -> item(span = { GridItemSpan(maxLineSpan) }) {
                         Text(
-                            text = paged.error.orEmpty(),
+                            text = paged.error.orEmpty() + " · 點擊重試",
                             color = MaterialTheme.colorScheme.error,
                             fontSize = 14.sp,
                             textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                            modifier = Modifier.fillMaxWidth().clickable { scope.launch { paged.refresh() } }.padding(vertical = 48.dp),
                         )
                     }
                     shown.isEmpty() -> item(span = { GridItemSpan(maxLineSpan) }) {

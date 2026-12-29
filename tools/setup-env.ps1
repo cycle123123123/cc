@@ -1,5 +1,6 @@
-# 一次性环境初始化（便携版，无需管理员权限）
+﻿# 一次性环境初始化（便携版，无需管理员权限）
 # 用法: powershell -ExecutionPolicy Bypass -File tools\setup-env.ps1
+param([switch]$DryRun)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
@@ -8,6 +9,7 @@ $Sdk    = "$Root\Sdk"
 $JdkDir = "$Root\jdk-17"
 $Gradle = "$Root\gradle-8.9"
 
+if ($DryRun) { Write-Host "sdk.dir=$($Sdk.Replace([char]92,[char]47))"; exit 0 }
 if (-not (Test-Path $JdkDir)) {
     Write-Host '解压 JDK 17...'
     Expand-Archive "$Root\dl\jdk17.zip" -DestinationPath $Root -Force
@@ -37,7 +39,7 @@ Write-Host '安装 platform-tools / platforms;android-35 / build-tools;35.0.0 ..
 
 Write-Host '写入 local.properties ...'
 $projectRoot = Split-Path -Parent $PSScriptRoot
-"# generated`nsdk.dir=C\\:\\\\Android\\\\Sdk" | Set-Content -Path (Join-Path $projectRoot 'local.properties') -Encoding ASCII
+"# generated`nsdk.dir=$($Sdk.Replace([char]92,[char]47))" | Set-Content -Path (Join-Path $projectRoot 'local.properties') -Encoding ASCII
 
 Write-Host '完成。后续命令前请先执行:'
 Write-Host '  $env:JAVA_HOME="C:\Android\jdk-17"; $env:ANDROID_HOME="C:\Android\Sdk"; $env:PATH="$env:JAVA_HOME\bin;C:\Android\gradle-8.9\bin;$env:ANDROID_HOME\platform-tools;$env:ANDROID_HOME\cmdline-tools\latest\bin;$env:PATH"'

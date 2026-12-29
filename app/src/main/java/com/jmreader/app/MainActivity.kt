@@ -6,6 +6,8 @@ import android.view.KeyEvent
 import android.view.WindowManager
 
 import androidx.activity.ComponentActivity
+import androidx.activity.viewModels
+import com.jmreader.ui.navigation.NavigationMemory
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -20,6 +22,8 @@ import com.jmreader.ui.navigation.AppRoot
 import com.jmreader.ui.reader.ReaderKeyBus
 import com.jmreader.ui.theme.JmTheme
 class MainActivity : ComponentActivity() {
+
+    private val navigation by viewModels<NavigationMemory>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -45,7 +49,7 @@ class MainActivity : ComponentActivity() {
             }
             CompositionLocalProvider(LocalAppContainer provides container) {
                 JmTheme {
-                    AppRoot(container.repository)
+                    AppRoot(container.repository, navigation)
                 }
             }
         }

@@ -1,5 +1,7 @@
 package com.jmreader.ui.navigation
 
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import android.app.Activity
 
 import androidx.activity.compose.BackHandler
@@ -76,26 +78,37 @@ import com.jmreader.ui.search.SearchScreen
 
 import kotlinx.coroutines.launch
 @Composable
-fun AppRoot(repo: JmRepository) {
+internal fun AppRoot(repo: JmRepository, navigation: NavigationMemory) {
     val clicks = remember { CoverClicks() }
     CompositionLocalProvider(LocalCoverClicks provides clicks) {
-        AppNavigation(repo, clicks)
+        AppNavigation(repo, clicks, navigation)
     }
 }
 
 private data class NavFrame(val screen: Screen?, val depth: Int)
 
 @Composable
-private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
+private fun AppNavigation(repo: JmRepository, clicks: CoverClicks, navigation: NavigationMemory) {
     var movingDetail by remember { mutableStateOf<Screen.Detail?>(null) }
-    val rootMotion = remember { RootTabMotion() }
-    val overlays = remember { mutableStateListOf<Screen>() }
+    val rootMotion = remember(navigation) { RootTabMotion(navigation.tab) }
+    val overlays = remember(navigation) { mutableStateListOf<Screen>().apply { addAll(navigation.stack) } }
+    DisposableEffect(navigation) {
+        onDispose { navigation.retain(rootMotion.settled, overlays) }
+    }
     val homeState = remember { HomeState() }
     val discoverState = remember { DiscoverState() }
     val libraryState = remember { LibraryState() }
     val scope = rememberCoroutineScope()
     val container = LocalAppContainer.current
     val previewCache = remember { DetailPreviewCache() }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) previewCache.clear()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     // 「我的」底栏小红点：只在有追更提醒时亮
     val member by repo.auth.member.collectAsState()
     val pendingWatchCount = member?.uid?.let { uid ->
@@ -174,7 +187,7 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
         label = "rootRecede",
     )
 
-    Box(Modifier.fillMaxSize()) {
+    Box(if (overlayOpen) Modifier.fillMaxSize().clearAndSetSemantics {} else Modifier.fillMaxSize()) {
         Scaffold(
             bottomBar = {},
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -219,7 +232,16 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
                         RootTab.ME -> LibraryScreen(
                             repo = repo,
                             state = libraryState,
-                            isSelected = isSelected,
+                            onHistory = { item ->
+                                scope.launch {
+                                    val verified = container.downloads.verifyCompleted(item.cid).getOrNull()
+                                    if (rootMotion.settled != RootTab.ME) return@launch
+                                    if (verified?.isDone == true && verified.albumId == item.albumId) {
+                                        push(Screen.Reader(item.albumId, item.cid, item.title))
+                                    } else push(Screen.Detail(item.albumId))
+                                }
+                            },
+                            isSelected = isSelected && overlays.isEmpty(),
                             onStats = { push(Screen.Stats) },
                             onDiagnostics = { push(Screen.Diagnostics) },
                             onOpen = { push(Screen.Detail(it, clicks.launch)) },
@@ -247,10 +269,15 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
                 meBadge = pendingWatchCount > 0,
             )
         }
-        if (rootRecede > 0.001f) {
+        if (overlayOpen || rootRecede > 0.001f) {
             Box(
                 Modifier
                     .fillMaxSize()
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) awaitPointerEvent().changes.forEach { it.consume() }
+                        }
+                    }
                     .background(Color.Black.copy(alpha = (if (detailBackdrop) 0.16f else 0.10f) * rootRecede)),
             )
         }
@@ -327,7 +354,7 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
                         val leaving = current !== currentOverlay
                         val flightOrigin = when {
                             movingDetail !== current -> null
-                            leaving -> if (overlays.isEmpty()) cover?.origin else cover?.returnBounds()
+                            leaving -> cover?.returnBounds()
                             else -> cover?.origin
                         }
                         val flight = if (flightOrigin != null) {
@@ -360,7 +387,9 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
                         // 換話時整塊重建：章節、頁碼、圖片緩存、書籤全部按新 cid 重新初始化，
                         // 避免沿用上一話的滾動位置（曾出現「第 3 話第 40 頁 → 第 4 話第 40 頁」）。
                         CompositionLocalProvider(LocalReaderWindowEffects provides readerEffects) {
+                            val directory = current.directory ?: remember(current.aid) { com.jmreader.ui.reader.ReaderChaptersState(current.aid, container) }
                             ReaderScreen(
+                                chaptersState = directory,
                                 repo = repo,
                                 albumId = current.aid,
                                 cid = current.cid,
@@ -375,6 +404,7 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
                                             cid = newCid,
                                             title = newTitle,
                                             restoreProgress = false,
+                                            directory = directory,
                                         )
                                     }
                                 },
@@ -384,7 +414,7 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks) {
 
                     Screen.Downloads -> DownloadsScreen(
                         onBack = { pop(current) },
-                        onRead = { task -> push(Screen.Reader(task.albumId, task.cid, task.title), from = current) },
+                        onRead = { task -> push(Screen.Reader(task.albumId, task.cid, listOf(task.albumTitle, task.title).filter { it.isNotBlank() }.distinct().joinToString(" · ")), from = current) },
                     )
 
                     Screen.Blocks -> BlocksScreen(repo = repo, onBack = { pop(current) })

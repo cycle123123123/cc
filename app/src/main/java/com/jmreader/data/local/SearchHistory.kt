@@ -17,6 +17,7 @@ class SearchHistory private constructor(context: Context) {
     private val _keywords = MutableStateFlow(load())
     val keywords: StateFlow<List<String>> = _keywords.asStateFlow()
 
+    @Synchronized
     fun add(keyword: String) {
         val value = keyword.trim()
         if (value.isEmpty()) return
@@ -24,18 +25,21 @@ class SearchHistory private constructor(context: Context) {
         persist(next)
     }
 
+    @Synchronized
     fun remove(keyword: String) {
         persist(_keywords.value - keyword)
     }
 
+    @Synchronized
     fun clear() {
         persist(emptyList())
     }
 
     /** 从备份恢复搜索历史（去重、最多 10 条）。 */
+    @Synchronized
     fun restore(items: List<String>) {
         val cleaned = items.mapNotNull { it.trim().takeIf(String::isNotEmpty) }
-            .distinct()
+            .distinctBy { it.lowercase() }
             .take(MAX)
         persist(cleaned)
     }

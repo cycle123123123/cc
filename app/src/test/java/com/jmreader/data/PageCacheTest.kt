@@ -458,4 +458,14 @@ class PageCacheTest {
 
     private fun tempFiles(dir: File): List<File> =
         dir.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".tmp") }
+
+    @Test fun pruneRemovesOnlyStaleOwnedStagingFiles() {
+        val folder = File(root,"1").apply { mkdirs() }
+        val old = File(folder,"page-1-test.tmp").apply { writeText("test"); setLastModified(1L) }
+        val fresh = File(folder,"page-1-ongoing.tmp").apply { writeText("fresh") }
+        val other = File(folder,"user.tmp").apply { writeText("test"); setLastModified(1L) }
+        PageCache(root).prune(force = true)
+        assertFalse(old.exists())
+        assertTrue(fresh.exists() && other.exists())
+    }
 }

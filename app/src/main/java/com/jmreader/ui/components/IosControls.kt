@@ -1,5 +1,7 @@
 package com.jmreader.ui.components
 
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -82,7 +84,7 @@ fun IosFilterPill(
                     Modifier
                 },
             )
-            .clickable(onClick = onClick)
+            .selectable(selected, role = androidx.compose.ui.semantics.Role.RadioButton, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -132,7 +134,7 @@ fun IosSegmentedControl(
                     .background(IosRaised, RoundedCornerShape(8.dp)),
             )
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             items.forEachIndexed { index, title ->
                 val selected = index == selectedIndex
                 val labelColor by animateColorAsState(
@@ -144,7 +146,9 @@ fun IosSegmentedControl(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable(
+                        .selectable(
+                            selected = selected,
+                            role = androidx.compose.ui.semantics.Role.Tab,
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                         ) { onSelect(index) }

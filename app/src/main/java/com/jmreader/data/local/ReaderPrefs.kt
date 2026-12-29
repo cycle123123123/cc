@@ -72,10 +72,10 @@ private class SharedPrefsReaderStorage(
             .filter { it.startsWith("progress_") || it.startsWith("bookmark_") || it.startsWith("bookmarks_") }
             .forEach { editor.remove(it) }
         progress.forEach { (cid, page) ->
-            cid.toLongOrNull()?.let { editor.putInt("progress_$it", page.coerceAtLeast(0)) }
+            cid.toLongOrNull()?.takeIf { it > 0 }?.let { editor.putInt("progress_$it", page.coerceAtLeast(0)) }
         }
         bookmarks.forEach { (cid, page) ->
-            cid.toLongOrNull()?.let { editor.putInt("bookmark_$it", page.coerceAtLeast(0)) }
+            cid.toLongOrNull()?.takeIf { it > 0 }?.let { editor.putInt("bookmark_$it", page.coerceAtLeast(0)) }
         }
         editor.apply()
     }
@@ -195,6 +195,7 @@ class ReaderPrefs internal constructor(
     }
 
     fun saveProgress(cid: Long, page: Int) {
+        if (cid <= 0) return
         val safePage = page.coerceAtLeast(0)
         synchronized(lock) {
             val rev = ++revision
@@ -266,6 +267,7 @@ class ReaderPrefs internal constructor(
     }
 
     fun saveBookmark(cid: Long, page: Int?) {
+        if (cid <= 0) return
         val safePage = page?.coerceAtLeast(0)
         synchronized(lock) {
             cancelDebounceLocked()
@@ -286,7 +288,7 @@ class ReaderPrefs internal constructor(
             storage.getAll().entries
                 .mapNotNull { (key, value) ->
                     if (!key.startsWith("progress_")) return@mapNotNull null
-                    val cid = key.removePrefix("progress_").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val cid = key.removePrefix("progress_").toLongOrNull()?.takeIf { it > 0 }?.toString() ?: return@mapNotNull null
                     (value as? Int)?.let { cid to it }
                 }
                 .toMap()
@@ -324,7 +326,7 @@ class ReaderPrefs internal constructor(
                     key.startsWith("bookmark_") -> key.removePrefix("bookmark_")
                     key.startsWith("bookmarks_") -> key.removePrefix("bookmarks_")
                     else -> null
-                }?.takeIf { it.isNotBlank() && it.toLongOrNull() != null }
+                }?.takeIf { (it.toLongOrNull() ?: 0L) > 0L }
             }.toSet()
 
             cids.mapNotNull { cid ->
@@ -358,10 +360,10 @@ class ReaderPrefs internal constructor(
     /** 从备份恢复进度与书签（不覆盖其它阅读设置）。 */
     fun restoreProgress(progress: Map<String, Int>, bookmarks: Map<String, Int>) {
         val cleanedProgress = progress.mapNotNull { (cid, page) ->
-            cid.toLongOrNull()?.let { it.toString() to page.coerceAtLeast(0) }
+            cid.toLongOrNull()?.takeIf { it > 0 }?.let { it.toString() to page.coerceAtLeast(0) }
         }.toMap()
         val cleanedBookmarks = bookmarks.mapNotNull { (cid, page) ->
-            cid.toLongOrNull()?.let { it.toString() to page.coerceAtLeast(0) }
+            cid.toLongOrNull()?.takeIf { it > 0 }?.let { it.toString() to page.coerceAtLeast(0) }
         }.toMap()
         synchronized(lock) {
             cancelDebounceLocked()

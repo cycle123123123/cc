@@ -27,15 +27,15 @@ import kotlin.math.roundToInt
 internal const val ROOT_TAB_FADE_MS = 160
 
 @Stable
-internal class RootTabMotion {
+internal class RootTabMotion(initial: RootTab = RootTab.HOME) {
     private val tabs = RootTab.entries
-    var settled by mutableStateOf(RootTab.HOME)
+    var settled by mutableStateOf(initial)
         private set
-    var position by mutableFloatStateOf(0f)
+    var position by mutableFloatStateOf(initial.ordinal.toFloat())
         private set
     var dragging by mutableStateOf(false)
         private set
-    private var visited by mutableStateOf(setOf(RootTab.HOME))
+    private var visited by mutableStateOf(setOf(initial))
     private var fadeProgress by mutableFloatStateOf(0f)
     var fade by mutableStateOf<Fade?>(null)
         private set

@@ -188,8 +188,8 @@ half4 main(float2 coord) {
 internal fun GlassBottomBar(
     motion: RootTabMotion,
     source: BackdropSource,
-    meBadge: Boolean = false,
     modifier: Modifier = Modifier,
+    meBadge: Boolean = false,
 ) {
     val density = LocalDensity.current
     val dragDirection = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
@@ -456,7 +456,7 @@ internal fun GlassBottomBar(
 
 @Composable
 private fun BoxScope.GlassBackdrop(source: BackdropSource) {
-    if (!source.supported || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    if (!source.supported) return
     val shader = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             runCatching { RuntimeShader(LIQUID_REFRACTION_AGSL) }.getOrNull()

@@ -252,6 +252,7 @@ fun HomeScreen(
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    lastRead?.let { item -> ContinueCard(repo = repo, item = item, onClick = { onContinue(item) }) }
                     Text(error, color = MaterialTheme.colorScheme.error)
                     Button(
                         onClick = {

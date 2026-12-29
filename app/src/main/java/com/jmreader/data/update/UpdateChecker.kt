@@ -1,5 +1,8 @@
 package com.jmreader.data.update
 
+import com.jmreader.core.awaitResponse
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -75,7 +78,7 @@ class UpdateChecker private constructor(
         val checkedAt = prefs.getLong(KEY_CHECKED_AT, 0)
         if (!force && now - checkedAt < CHECK_TTL_MS) return@withContext cached()
 
-        val fetched = runCatching { fetchLatest() }.getOrNull()
+        val fetched = com.jmreader.core.runCatchingCancellable { fetchLatest() }.getOrNull()
         if (fetched == null) {
             return@withContext cached()
         }
@@ -92,7 +95,7 @@ class UpdateChecker private constructor(
             fetchLatest()
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
-        } catch (e: Throwable) {
+        } catch (e: Exception) {
             return@withContext UpdateCheckResult.Failed(e.message)
         }
         store(fetched, System.currentTimeMillis())
@@ -113,26 +116,30 @@ class UpdateChecker private constructor(
             .apply()
     }
 
-    private fun fetchLatest(): UpdateInfo {
+    private suspend fun fetchLatest(): UpdateInfo {
         val request = Request.Builder()
             .url(API_URL)
             .cacheControl(CacheControl.FORCE_NETWORK)
             .header("User-Agent", "JMReader")
             .header("Accept", "application/vnd.github+json")
             .build()
-        http.newCall(request).execute().use { response ->
+        http.newCall(request).awaitResponse().use { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-            val body = response.body?.string().orEmpty()
+            val source = response.body?.source() ?: throw IOException("缺少版本資訊")
+            if (source.request(1_048_577)) throw IOException("版本資訊過大")
+            val body = source.readUtf8()
             val release = json.decodeFromString(GhRelease.serializer(), body)
             val asset = release.assets.firstOrNull { it.name == APK_NAME }
-                ?: release.assets.firstOrNull { it.name.endsWith(".apk", true) }
                 ?: throw IOException("Release 裡沒有 apk 安裝包")
-            return UpdateInfo(
-                version = release.tagName.trim().trimStart('v', 'V'),
+            val version = release.tagName.trim().removePrefix("v")
+            val info = UpdateInfo(
+                version = version,
                 notes = release.body.take(500),
                 downloadUrl = asset.url,
                 sizeBytes = asset.size,
             )
+            if (!validReleaseAsset(info)) throw IOException("版本或安裝包資訊無效")
+            return info
         }
     }
 
@@ -145,27 +152,33 @@ class UpdateChecker private constructor(
             notes = prefs.getString(KEY_NOTES, "").orEmpty(),
             downloadUrl = url,
             sizeBytes = prefs.getLong(KEY_SIZE, 0),
-        )
+        ).takeIf(::validReleaseAsset)
     }
 
     /**
      * 下载 APK 到 cache/update。
      * 直连 GitHub 失败时依次尝试几个公共加速镜像（国内网络常见连不上 github.com）。
      */
-    private suspend fun download(url: String, onProgress: (Int) -> Unit): File = withContext(Dispatchers.IO) {
+    private suspend fun download(info: UpdateInfo, onProgress: (Int) -> Unit): File = withContext(Dispatchers.IO) {
         var lastError: Throwable? = null
         val dir = File(appContext.cacheDir, "update").apply { mkdirs() }
+        val url = info.downloadUrl
+        if (!isNewer(info.version, currentVersion) || !validReleaseAsset(info)) throw IOException("無效更新資訊")
+        dir.listFiles()?.filter { it.name.startsWith("jmreader-") && it.extension == "apk" &&
+            System.currentTimeMillis() - it.lastModified() > 86_400_000L }?.forEach { it.delete() }
         for (prefix in DOWNLOAD_PREFIXES) {
+            currentCoroutineContext().ensureActive()
             val target = File.createTempFile("jmreader-", ".apk", dir)
             var verified = false
             try {
-                downloadFrom(prefix + url, target, onProgress)
-                verifyUpdate(target)
+                downloadFrom(prefix + url, target, info.sizeBytes, onProgress)
+                currentCoroutineContext().ensureActive()
+                verifyUpdate(target, info.version)
                 verified = true
                 return@withContext target
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
-            } catch (e: Throwable) {
+            } catch (e: Exception) {
                 lastError = e
             } finally {
                 if (!verified) target.delete()
@@ -174,50 +187,43 @@ class UpdateChecker private constructor(
         throw (lastError as? IOException) ?: IOException(lastError?.message ?: "下載失敗")
     }
 
-    private fun downloadFrom(url: String, target: File, onProgress: (Int) -> Unit) {
+    private suspend fun downloadFrom(url: String, target: File, expected: Long, onProgress: (Int) -> Unit) {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", "JMReader")
             .build()
-        http.newCall(request).execute().use { response ->
+        http.newCall(request).awaitResponse().use { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
             val body = response.body ?: throw IOException("響應為空")
-            val total = body.contentLength()
+            if (!response.request.url.isHttps || (body.contentLength() >= 0 && body.contentLength() != expected))
+                throw IOException("安裝包來源或長度異常")
             body.byteStream().use { input ->
                 target.outputStream().use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    var read = 0L
-                    var lastPercent = -1
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        output.write(buffer, 0, count)
-                        read += count
-                        if (total > 0) {
-                            val percent = (read * 100 / total).toInt()
-                            if (percent != lastPercent) {
-                                lastPercent = percent
-                                onProgress(percent)
-                            }
-                        }
-                    }
+                    copyUpdate(input, output, expected, onProgress)
                 }
             }
         }
     }
 
     /** 下载并验证后优先尝试静默安装，失败则使用系统安装器。 */
-    suspend fun installUpdate(url: String, onProgress: (Int) -> Unit = {}) {
-        val file = download(url, onProgress)
-        if (tryRootInstall(file)) {
-            withContext(Dispatchers.IO) { file.delete() }
-        } else {
-            withContext(Dispatchers.Main) { install(file) }
+    suspend fun installUpdate(info: UpdateInfo, onProgress: (Int) -> Unit = {}) {
+        val file = download(info, onProgress)
+        var handedOff = false
+        try {
+            currentCoroutineContext().ensureActive()
+            if (!tryRootInstall(file)) {
+                withContext(Dispatchers.Main) {
+                    install(file)
+                    handedOff = true
+                }
+            }
+        } finally {
+            if (!handedOff) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { file.delete() }
         }
     }
 
     @Suppress("DEPRECATION")
-    private fun verifyUpdate(file: File) {
+    private fun verifyUpdate(file: File, version: String) {
         val pm = appContext.packageManager
         val flags = if (Build.VERSION.SDK_INT >= 28) {
             PackageManager.GET_SIGNING_CERTIFICATES
@@ -227,6 +233,8 @@ class UpdateChecker private constructor(
         val installed = pm.getPackageInfo(appContext.packageName, flags)
         val candidate = pm.getPackageArchiveInfo(file.absolutePath, flags)
             ?: throw IOException("無法讀取安裝包")
+        fun code(pkg: PackageInfo): Long = if (Build.VERSION.SDK_INT >= 28) pkg.longVersionCode else pkg.versionCode.toLong()
+        if (!validUpgrade(version, candidate.versionName, code(installed), code(candidate))) throw IOException("安裝包版本不符")
         val expected = packageSigners(installed)
         if (!matchesInstalledIdentity(appContext.packageName, expected, candidate.packageName, packageSigners(candidate))) {
             throw IOException("安裝包的套件名稱或簽章與目前版本不符")
@@ -273,6 +281,7 @@ class UpdateChecker private constructor(
 
     companion object {
         private const val API_URL = "https://api.github.com/repos/cycle123123123/cc/releases/latest"
+        private const val MAX_APK = 64L * 1024 * 1024
         private const val APK_NAME = "jmreader.apk"
         private const val KEY_CHECKED_AT = "checked_at"
         private const val KEY_VERSION = "version"
@@ -292,6 +301,39 @@ class UpdateChecker private constructor(
         @Volatile
         private var instance: UpdateChecker? = null
 
+        internal suspend fun copyUpdate(
+            input: java.io.InputStream,
+            output: java.io.OutputStream,
+            expected: Long,
+            progress: (Int) -> Unit,
+        ) {
+            if (expected !in 1..MAX_APK) throw IOException("安裝包大小異常")
+            val buffer = ByteArray(64 * 1024)
+            var read = 0L
+            var lastPercent = -1
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val count = input.read(buffer)
+                if (count < 0) break
+                if (read + count > expected) throw IOException("安裝包過大")
+                output.write(buffer, 0, count)
+                read += count
+                val percent = (read * 100 / expected).toInt()
+                if (percent != lastPercent) {
+                    lastPercent = percent
+                    progress(percent)
+                }
+            }
+            if (read != expected) throw IOException("安裝包不完整")
+        }
+
+        internal fun validReleaseAsset(info: UpdateInfo): Boolean =
+            info.version.matches(Regex("[0-9]+[.][0-9]+[.][0-9]+")) && info.sizeBytes in 1..MAX_APK &&
+                info.downloadUrl == "https://github.com/cycle123123123/cc/releases/download/v${info.version}/$APK_NAME"
+
+        internal fun validUpgrade(target: String, archive: String?, installedCode: Long, archiveCode: Long) =
+            target == archive && archiveCode > installedCode
+
         internal fun <T> matchesInstalledIdentity(
             installedPackage: String,
             installedSigners: Set<T>,
@@ -310,6 +352,9 @@ class UpdateChecker private constructor(
 
         /** "0.2.2" > "0.2.1" */
         internal fun isNewer(latest: String, current: String): Boolean {
+            if (listOf(latest, current).any { value -> value.split('.').any { part ->
+                    part.isEmpty() || !part.all(Char::isDigit) || part.toIntOrNull() == null
+                } }) return false
             val a = latest.split('.').mapNotNull { it.trim().toIntOrNull() }
             val b = current.split('.').mapNotNull { it.trim().toIntOrNull() }
             if (a.isEmpty()) return false

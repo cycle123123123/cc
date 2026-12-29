@@ -22,6 +22,9 @@ class ReaderChaptersState(
 
     private val repo get() = container.repository
 
+    var workTitle by mutableStateOf("")
+        private set
+    private var onlineLoaded = false
     var chapters by mutableStateOf<List<ChapterEntry>>(emptyList())
         private set
 
@@ -31,15 +34,26 @@ class ReaderChaptersState(
      * 解析為空會導致上一話/下一話永久禁用。
      */
     suspend fun load() {
-        val fromAlbum = runCatchingCancellable { repo.seriesChapters(repo.album(albumId)) }
+        if (onlineLoaded) return
+        container.downloads.awaitReady()
+        val saved = container.downloads.state.value.tasks
+            .filter { it.albumId == albumId && it.isDone && it.chapterOrder != null }
+            .sortedBy { it.chapterOrder }
+        workTitle = saved.firstOrNull { it.albumTitle.isNotBlank() }?.albumTitle.orEmpty()
+        if (chapters.isEmpty()) chapters = saved.map { ChapterEntry(it.cid, it.title, it.chapterOrder) }
+        val fromAlbum = runCatchingCancellable { repo.seriesChapters(repo.album(albumId).also { workTitle = it.name }) }
             .getOrNull()
             .orEmpty()
-        chapters = if (fromAlbum.isNotEmpty()) {
+        val online = if (fromAlbum.isNotEmpty()) {
             fromAlbum
         } else {
             runCatchingCancellable { SeriesParser.parse(repo.chapter(albumId).series) }
                 .getOrNull()
                 .orEmpty()
+        }
+        if (online.isNotEmpty()) {
+            onlineLoaded = true
+            chapters = online
         }
     }
 }

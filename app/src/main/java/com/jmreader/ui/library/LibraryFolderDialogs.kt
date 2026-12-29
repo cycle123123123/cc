@@ -1,5 +1,8 @@
 package com.jmreader.ui.library
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,7 +39,7 @@ internal fun FolderManageDialog(
         onDismissRequest = onDismiss,
         title = { Text("收藏夾") },
         text = {
-            Column {
+            Column(Modifier.imePadding().verticalScroll(rememberScrollState())) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = newName,
@@ -109,7 +112,7 @@ internal fun MoveToFolderDialog(
         onDismissRequest = onDismiss,
         title = { Text("移動到收藏夾") },
         text = {
-            Column {
+            Column(Modifier.imePadding().verticalScroll(rememberScrollState())) {
                 if (folders.isEmpty()) {
                     Text("先建立一個收藏夾")
                 }

@@ -94,6 +94,9 @@ android {
         LocalTagExists      = [bool]$Config.LocalTagExists
         RemoteTagExists     = [bool]$Config.RemoteTagExists
         BuildExitCode       = if ($Config.ContainsKey('BuildExitCode')) { [int]$Config.BuildExitCode } else { 0 }
+        BadManifest         = [bool]$Config.BadManifest
+        BadCert             = [bool]$Config.BadCert
+        NoMapping           = [bool]$Config.NoMapping
         InvalidApk          = [bool]$Config.InvalidApk
         BadMetaVersion      = [bool]$Config.BadMetaVersion
         PushMainExitCode    = if ($Config.ContainsKey('PushMainExitCode')) { [int]$Config.PushMainExitCode } else { 0 }
@@ -149,7 +152,7 @@ function New-HttpError {
 
 function Get-ItemProperty {
     param($Path, $ErrorAction)
-    return [pscustomobject]@{ ProxyServer = $null }
+    return [pscustomobject]@{ ProxyEnable = 0; ProxyServer = $null }
 }
 
 function Test-NetConnection {
@@ -159,6 +162,8 @@ function Test-NetConnection {
 function git {
     $a = @($args | ForEach-Object { "$_" })
     Record-Event -Type 'git' -Data @{ args = $a; hasAuthEnv = [bool]$env:GIT_CONFIG_COUNT }
+    if ($a[0] -eq 'for-each-ref') { $global:LASTEXITCODE = 0; return 'v0.8.15' }
+    if ($a[0] -eq 'show') { $global:LASTEXITCODE = 0; return 'versionCode = 48' }
     if ($a.Count -ge 2 -and $a[0] -eq 'rev-parse' -and $a[1] -eq '--verify') {
         $ref = $a[2]
         if ($ref -eq 'HEAD') {
@@ -226,6 +231,18 @@ function gradle {
     if ([int]$global:MockCfg.BuildExitCode -ne 0) {
         $global:LASTEXITCODE = [int]$global:MockCfg.BuildExitCode
         return 'BUILD FAILED in 1s'
+    }
+    $env:ANDROID_HOME = Join-Path $global:MockCfg.FakeRepo 'fake-sdk'
+    $bin = Join-Path $env:ANDROID_HOME 'build-tools\35.0.0'
+    New-Item -ItemType Directory -Path $bin -Force | Out-Null
+    $code = if ($global:MockCfg.BadManifest) { 1 } else { $global:MockCfg.VersionCode }
+    [IO.File]::WriteAllText((Join-Path $bin 'aapt2.bat'), "@echo package: name='com.jmreader' versionCode='$code' versionName='$($global:MockCfg.VersionName)'`r`n@exit /b 0", [Text.Encoding]::ASCII)
+    $digest = if ($global:MockCfg.BadCert) { 'invalid' } else { '10e9689734c2408c7fff02a3f923fc98fbcf4efb13731c5faa066fc34a056611' }
+    [IO.File]::WriteAllText((Join-Path $bin 'apksigner.bat'), "@echo Signer #1 certificate SHA-256 digest: $digest`r`n@exit /b 0", [Text.Encoding]::ASCII)
+    if (-not $global:MockCfg.NoMapping) {
+        $map = Join-Path $global:MockCfg.FakeRepo 'app/build/outputs/mapping/release'
+        New-Item -ItemType Directory -Path $map -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $map 'mapping.txt'), 'mock')
     }
     $outDir = Join-Path $global:MockCfg.FakeRepo 'app\build\outputs\apk\release'
     New-Item -ItemType Directory -Path $outDir -Force | Out-Null
@@ -458,6 +475,7 @@ Run-Test 'isolated full release success (draft -> upload -> verify -> publish)' 
     Assert-True ($r.Output -match '发布成功: v1\.2\.3 \(v1\.2\.3\)') '缺少发布成功摘要'
 
     $gradleCalls = @($r.Events | Where-Object { $_.type -eq 'gradle' })
+    Assert-True ($gradleCalls[0].data.args -contains ':app:testDebugUnitTest' -and $gradleCalls[0].data.args -contains ':app:lintDebug') '缺少测试门禁'
     Assert-True ($gradleCalls.Count -eq 1) '应只构建一次'
 
     $gitWrites = @($r.Events | Where-Object { $_.type -eq 'git' -and $_.data.args[0] -in @('push', 'tag') })
@@ -483,6 +501,20 @@ Run-Test 'fails on dirty working tree before build/http' {
     Assert-True ($r.ExitCode -ne 0) '脏工作区必须失败'
     Assert-True ($r.Output -match '工作区存在未提交改动') "错误信息不符: $($r.Output)"
     Assert-True (@($r.Events | Where-Object { $_.type -in @('gradle', 'http') }).Count -eq 0) '脏工作区不得触发构建或 HTTP'
+}
+
+Run-Test 'blocks pre-release, stale code, bad certificate and missing mapping before push' {
+    foreach ($cfg in @(@{VersionName='1.0.0-rc1'}, @{VersionCode=48}, @{BadCert=$true}, @{NoMapping=$true})) {
+        $r = Invoke-IsolatedScenario 'gates' $cfg
+        Assert-True ($r.ExitCode -ne 0) '未阻止错误发版'
+        Assert-True (@($r.Events | Where-Object { $_.type -eq 'git' -and $_.data.args[0] -eq 'push' }).Count -eq 0) '不应推送'
+    }
+}
+
+Run-Test 'rejects a stale APK even when metadata matches' {
+    $r = Invoke-IsolatedScenario 'bad-manifest' @{BadManifest=$true}
+    Assert-True ($r.ExitCode -ne 0 -and $r.Output -match 'APK 内清单') '未检查 APK 内部版本'
+    Assert-True (@($r.Events | Where-Object { $_.type -eq 'git' -and $_.data.args[0] -eq 'push' }).Count -eq 0) '不应推送'
 }
 
 Run-Test 'fails on invalid versionName' {

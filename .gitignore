@@ -25,3 +25,4 @@ keystore.properties
 # 临时
 out.png
 *.log
+/release-mappings/

@@ -33,6 +33,7 @@ class PageCache(
     // 锁顺序固定为 pruneLock -> dirLock；publishLock 为叶子锁。
     private val pruneLock = ReentrantLock()
     private val dirLock = Any()
+    private val activeTemps = mutableSetOf<File>()
     private val publishLock = Any()
 
     fun file(cid: Long, page: Int): File = File(dir(cid), "$page.bin")
@@ -85,7 +86,7 @@ class PageCache(
         val ok = try {
             val staging = synchronized(dirLock) {
                 if (!chapterDir.isDirectory && !chapterDir.mkdirs()) return false
-                File.createTempFile("page-$page-", TMP_SUFFIX, chapterDir)
+                File.createTempFile("page-$page-", TMP_SUFFIX, chapterDir).also { activeTemps.add(it) }
             }
             tmp = staging
             writeToTemp(staging, bytes)
@@ -99,8 +100,11 @@ class PageCache(
         } catch (_: Exception) {
             false
         } finally {
-            if (!published) {
-                tmp?.delete()
+            tmp?.let { file ->
+                synchronized(dirLock) {
+                    activeTemps.remove(file)
+                    if (!published) file.delete()
+                }
             }
         }
         if (ok) {
@@ -142,6 +146,15 @@ class PageCache(
             if (!force && elapsed in 0 until PRUNE_INTERVAL_MS) return
             lastPruneAt = at
 
+            root.listFiles().orEmpty().forEach { dir ->
+                dir.listFiles().orEmpty().forEach { file ->
+                    if (file.name.startsWith("page-") && file.name.endsWith(TMP_SUFFIX) &&
+                        at - file.lastModified() > 86_400_000L
+                    ) synchronized(dirLock) {
+                        if (file !in activeTemps && file.isFile) file.delete()
+                    }
+                }
+            }
             val snapshot = allFiles().map { file ->
                 CachedFile(file = file, lastModified = file.lastModified(), length = file.length())
             }

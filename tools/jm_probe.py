@@ -31,7 +31,7 @@ except ImportError:
 
 sys.stdout.reconfigure(encoding="utf-8")
 
-VERSION = "2.1.14"
+VERSION = "2.1.15"
 TOKEN_SECRET = "185Hcomic3PAPP7R"
 CONTENT_SECRET = "18comicAPPContent"
 HOST_LIST_KEY = "diosfjckwpqpdfjkvnqQjsik"
@@ -45,8 +45,6 @@ SERVER_LIST_URLS = [
 FALLBACK_HOSTS = ["www.cdnbtd.cc", "www.cdnutc.cc", "www.cdngwc.net", "www.cdngwc.club"]
 
 SSL_CTX = ssl.create_default_context()
-SSL_CTX.check_hostname = False
-SSL_CTX.verify_mode = ssl.CERT_NONE
 
 UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36"
 IMG_HEADERS = {"User-Agent": UA, "Referer": "https://18comic.vip/"}

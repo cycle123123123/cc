@@ -72,7 +72,7 @@ fun StatsScreen(onBack: () -> Unit) {
                         DividerLine()
                         StatCell("累計頁數", "${snapshot.totalPages}", Modifier.weight(1f))
                         DividerLine()
-                        StatCell("累計本數", "${snapshot.albumCount}", Modifier.weight(1f))
+                        StatCell("累計本數", if (snapshot.albumCount >= 1000) "至少 1000" else "${snapshot.albumCount}", Modifier.weight(1f))
                     }
                 }
             }
@@ -90,7 +90,7 @@ fun StatsScreen(onBack: () -> Unit) {
                                 color = IosLabelSecondary,
                             )
                             Text(
-                                text = if (streak > 0) "$streak 天" else "還沒開始",
+                                text = if (streak >= 60) "至少 60 天" else if (streak > 0) "$streak 天" else "還沒開始",
                                 fontSize = 26.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = IosLabelPrimary,
@@ -133,17 +133,16 @@ fun StatsScreen(onBack: () -> Unit) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 16.dp)
-                                    .height(112.dp),
+                                    .padding(top = 16.dp),
                                 verticalAlignment = Alignment.Bottom,
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 activeWeek.forEach { day ->
                                     DayColumn(
                                         day = day,
                                         isToday = day.day == today,
                                         fraction = if (maxPages == 0) 0f else day.pages.toFloat() / maxPages,
-                                        modifier = Modifier.width(36.dp),
+                                        modifier = Modifier.weight(1f),
                                     )
                                 }
                             }

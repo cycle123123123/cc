@@ -4,6 +4,9 @@ import android.content.Context
 
 import com.jmreader.data.model.AlbumBrief
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -95,7 +98,7 @@ class FavoriteWatch internal constructor(
             favorites = { verifyAccount -> fetchFavorites(repo, verifyAccount) },
             resolve = { brief ->
                 val aid = brief.id.toLongOrNull() ?: error("作品編號無效")
-                val detail = repo.album(aid)
+                val detail = repo.freshAlbum(aid)
                 val chapters = repo.seriesChapters(detail)
                 val latest = chapters.lastOrNull()
                 WatchItem(
@@ -146,40 +149,44 @@ class FavoriteWatch internal constructor(
             val previous = start.items.associateBy { it.id }
             val next = ArrayList<WatchItem>(hanman.size)
             val updates = ArrayList<WatchUpdate>()
-            var budget = detailBudget
+            // 顺序分配预算，每批两个请求。按原顺序合并，避免慢请求改变提醒顺序。
+            val pending = hanman.filter { brief ->
+                val old = previous[brief.id]
+                brief.id.toLongOrNull() != null && (old == null || !old.resolved || old.updateAt != brief.updateAt)
+            }.take(detailBudget.coerceAtLeast(0))
+            val resolved = mutableMapOf<String, WatchItem?>()
+            for (pair in pending.chunked(2)) {
+                val results = coroutineScope {
+                    pair.map { brief ->
+                        async {
+                            verifyAccount()
+                            val item = com.jmreader.core.runCatchingCancellable { resolve(brief) }.getOrNull()
+                            verifyAccount()
+                            brief.id to item
+                        }
+                    }.awaitAll()
+                }
+                resolved.putAll(results)
+            }
 
             for (brief in hanman) {
                 val aid = brief.id.toLongOrNull() ?: continue
                 val old = previous[brief.id]
-                val knownChanged = old != null && brief.updateAt != old.updateAt
-                val needDetail = old == null || !old.resolved || knownChanged
-
-                if (needDetail && budget > 0) {
-                    budget--
-                    verifyAccount()
-                    val item = try {
-                        resolve(brief)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        null
-                    }
-                    verifyAccount()
-                    if (item != null) {
-                        if (item.serial && old != null && old.resolved) {
-                            val delta = item.chapterCount - old.chapterCount
-                            if (delta > 0 || item.latestCid != old.latestCid) {
-                                updates += WatchUpdate(
-                                    albumId = aid,
-                                    name = brief.name,
-                                    newChapters = delta.coerceAtLeast(0),
-                                    latestTitle = item.latestTitle,
-                                )
-                            }
+                val item = resolved[brief.id]
+                if (item != null) {
+                    if (item.serial && old != null && old.resolved) {
+                        val delta = item.chapterCount - old.chapterCount
+                        if (delta > 0 || item.latestCid != old.latestCid) {
+                            updates += WatchUpdate(
+                                albumId = aid,
+                                name = brief.name,
+                                newChapters = delta.coerceAtLeast(0),
+                                latestTitle = item.latestTitle,
+                            )
                         }
-                        next += item
-                        continue
                     }
+                    next += item
+                    continue
                 }
 
                 next += old?.copy(name = brief.name)
@@ -235,20 +242,11 @@ class FavoriteWatch internal constructor(
         }
     }
 
-    private suspend fun fetchFavorites(repo: JmRepository, verifyAccount: () -> Unit) = buildList {
-        var page = 1
-        while (page <= MAX_PAGES) {
+    private suspend fun fetchFavorites(repo: JmRepository, verifyAccount: () -> Unit) =
+        readWatchPages(MAX_PAGES) { page ->
             verifyAccount()
-            val response = repo.favorites(page, "")
-            verifyAccount()
-            addAll(response.list)
-            val reachedEnd = response.list.isEmpty() ||
-                response.list.size < PAGE_SIZE ||
-                size >= (response.total.toIntOrNull() ?: 0)
-            if (reachedEnd) break
-            page++
+            repo.favorites(page, "").also { verifyAccount() }
         }
-    }
 
     private fun persist(uid: String, value: WatchSnapshot) {
         val stored = Stored(
@@ -288,7 +286,6 @@ class FavoriteWatch internal constructor(
         private const val CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
         private const val DEFAULT_DETAIL_BUDGET = 30
         private const val MAX_PAGES = 12
-        private const val PAGE_SIZE = 40
 
         /** 有「連載」標籤，或章節數多於 1 話（有些條目沒打標籤）。 */
         internal fun isSerial(tags: List<String>, chapterCount: Int): Boolean =
@@ -310,4 +307,20 @@ class FavoriteWatch internal constructor(
             )
         }
     }
+}
+
+internal suspend fun readWatchPages(limit: Int, fetch: suspend (Int) -> com.jmreader.data.model.FavoritePage): List<AlbumBrief> {
+    val seen = linkedMapOf<String, AlbumBrief>()
+    var total: Int? = null
+    for (page in 1..limit) {
+        val response = fetch(page)
+        val reported = response.total.toIntOrNull()?.takeIf { it >= 0 }
+        if (reported != null) total = maxOf(total ?: 0, reported)
+        val before = seen.size
+        for (book in response.list) if (book.id.isNotBlank()) seen[book.id] = book
+        if (response.list.isEmpty() && (total == null || seen.size >= total)) break
+        if (before == seen.size) throw com.jmreader.data.model.JmException.Parse()
+        if (total != null && total > 0 && seen.size >= total) break
+    }
+    return seen.values.toList()
 }

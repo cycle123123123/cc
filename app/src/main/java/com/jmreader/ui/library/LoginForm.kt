@@ -1,5 +1,6 @@
 package com.jmreader.ui.library
 
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +57,7 @@ internal fun LoginForm(repo: JmRepository, compact: Boolean = false) {
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
+    val toast = com.jmreader.ui.common.rememberToaster()
     fun submit() {
         if (loading) return
         if (username.isBlank() || password.isBlank()) {
@@ -65,7 +67,9 @@ internal fun LoginForm(repo: JmRepository, compact: Boolean = false) {
         loading = true
         error = null
         scope.launch {
-            runCatchingCancellable { repo.login(username.trim(), password, remember) }
+            val save = remember
+            runCatchingCancellable { repo.login(username.trim(), password, save) }
+                .onSuccess { if (save && !repo.auth.hasCredentials) toast("登入成功，但無法記住密碼", long = true) }
                 .onFailure { error = if (it is JmException.Auth) "帳號或密碼錯誤" else it.userMessage() }
             loading = false
         }
@@ -76,7 +80,7 @@ internal fun LoginForm(repo: JmRepository, compact: Boolean = false) {
             // 弹窗内：不占满整屏，随键盘滚动，避免输入框被顶出屏幕
             Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .imePadding().verticalScroll(rememberScrollState())
         } else {
             Modifier.fillMaxSize().padding(20.dp)
         },

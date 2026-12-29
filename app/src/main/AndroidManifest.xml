@@ -12,6 +12,8 @@
     <application
         android:name=".app.JmApplication"
         android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:enableOnBackInvokedCallback="true"
         android:icon="@drawable/ic_launcher"
         android:label="JMReader"
@@ -22,7 +24,7 @@
         <activity
             android:name=".app.MainActivity"
             android:exported="true"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode|smallestScreenSize"
             android:theme="@style/Theme.JMReader">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

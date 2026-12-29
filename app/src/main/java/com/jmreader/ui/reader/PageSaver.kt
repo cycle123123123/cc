@@ -270,3 +270,26 @@ internal suspend fun savePageToGallery(
         )
     }
 }
+
+/** Android 7–9 写入公共相册前等待权限结果。页面销毁时调用方作用域负责取消。 */
+@androidx.compose.runtime.Composable
+internal fun rememberGallerySaver(): suspend (Bitmap, Long, Int) -> Result<Unit> {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val pending = androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf<kotlinx.coroutines.CompletableDeferred<Boolean>?>(null)
+    }
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { granted -> pending.value?.complete(granted); pending.value = null }
+    return save@{ bitmap, cid, page ->
+        val permission = android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+        if (Build.VERSION.SDK_INT < 29 && context.checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            val result = pending.value ?: kotlinx.coroutines.CompletableDeferred<Boolean>().also {
+                pending.value = it
+                launcher.launch(permission)
+            }
+            if (!result.await()) return@save Result.failure(SecurityException("未授予相冊寫入權限"))
+        }
+        savePageToGallery(context, bitmap, cid, page)
+    }
+}

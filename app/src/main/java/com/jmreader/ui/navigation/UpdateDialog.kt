@@ -93,7 +93,7 @@ internal fun UpdateDialog(
                     onProgressChange(0)
                     scope.launch {
                         runCatching {
-                            updateChecker.installUpdate(info.downloadUrl, onProgressChange)
+                            updateChecker.installUpdate(info, onProgressChange)
                         }.onFailure {
                             toast(
                                 "更新失敗：${it.message ?: "請稍後再試"}",

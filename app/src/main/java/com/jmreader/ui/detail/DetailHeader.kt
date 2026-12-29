@@ -80,7 +80,6 @@ import com.jmreader.ui.common.rememberToaster
 import com.jmreader.ui.components.AlbumCard
 import com.jmreader.ui.components.distinctAlbumsById
 import com.jmreader.ui.reader.ZoomablePage
-import com.jmreader.ui.reader.savePageToGallery
 import com.jmreader.ui.theme.IosBlue
 import com.jmreader.ui.theme.IosBlueSoft
 import com.jmreader.ui.theme.IosCardWhite
@@ -477,7 +476,7 @@ internal fun DetailHeaderCard(
         )
 
         preview?.let {
-            PreviewStrip(repo = repo, albumId = album.id, state = it)
+            PreviewStrip(repo = repo, state = it)
         }
     }
 }
@@ -640,6 +639,7 @@ private fun CoverViewerDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val saveWithPermission = com.jmreader.ui.reader.rememberGallerySaver()
     val toast = rememberToaster()
     val scope = rememberCoroutineScope()
     var bitmap by remember(coverUrl) { mutableStateOf<Bitmap?>(null) }
@@ -660,7 +660,7 @@ private fun CoverViewerDialog(
 
     fun saveCover(bmp: Bitmap) {
         scope.launch {
-            val res = savePageToGallery(context, bmp, albumId, 0)
+            val res = saveWithPermission(bmp, albumId, 0)
             toast(
                 res.fold(
                     onSuccess = { "已保存封面到相冊 Pictures/JMReader" },

@@ -82,6 +82,7 @@ internal class FavoriteCovers(
                 observed.clear()
             }
             changes[album.id] = album.takeIf { added }
+            prefs(uid).edit().remove("verifiedFavoritesAt").remove("albums").apply()
             val active = state.value
             if (active.uid == uid) publish(uid, active.entries, active.signatures, active.syncing, active.catalogReady)
         }
@@ -141,12 +142,25 @@ internal class FavoriteCovers(
             }
             val store = prefs(uid)
             var verifyAfter = store.getLong("verifiedFavoritesAt", 0L)
+            val cachedAlbums = store.getString("albums", null)
+                ?.let { runCatching { json.decodeFromString(albums, it) }.getOrNull() }
+            var catalogReady = verifyAfter > 0 && cachedAlbums != null
+            var rows = cachedAlbums.orEmpty().associateBy(AlbumBrief::id)
+            val signatures = loadSignatures(uid, rows.keys)
+            var retryAt = 0L
+            var seenChange = repo.favoriteChanges.value
             while (repo.auth.accountSession === session) {
-                val cachedAlbums = store.getString("albums", null)
-                    ?.let { runCatching { json.decodeFromString(albums, it) }.getOrNull() }
-                var catalogReady = verifyAfter > 0 && cachedAlbums != null
-                var rows = cachedAlbums.orEmpty().associateBy(AlbumBrief::id)
-                val signatures = loadSignatures(uid, rows.keys)
+                val revision = repo.favoriteChanges.value
+                if (revision != seenChange) {
+                    retryAt = 0
+                    verifyAfter = 0
+                    seenChange = revision
+                }
+                val now = System.currentTimeMillis()
+                if (now < retryAt || (now < verifyAfter && state.value.uid == uid && signatures.keys.containsAll(rows.keys))) {
+                    delay(60_000)
+                    continue
+                }
                 publish(uid, rows, signatures, syncing = true, catalogReady = catalogReady)
                 try {
                     if (System.currentTimeMillis() >= verifyAfter) {
@@ -164,6 +178,8 @@ internal class FavoriteCovers(
                         )
                         currentCoroutineContext().ensureActive()
                         if (repo.auth.accountSession !== session) return@collectLatest
+                        if (revision != repo.favoriteChanges.value) continue
+                        val removed = store.all.keys.filter { it.toLongOrNull() != null && it !in updated }
                         rows = synchronized(lock) {
                             val previous = rows
                             updated.mapValues { (id, album) ->
@@ -178,10 +194,16 @@ internal class FavoriteCovers(
                         }
                         catalogReady = true
                         verifyAfter = System.currentTimeMillis() + 30 * 60_000L
-                        store.edit()
-                            .putString("albums", json.encodeToString(albums, rows.values.toList()))
-                            .putLong("verifiedFavoritesAt", verifyAfter)
-                            .apply()
+                        val encoded = json.encodeToString(albums, rows.values.toList())
+                        synchronized(lock) {
+                            if (revision == repo.favoriteChanges.value) {
+                                val editor = store.edit()
+                                removed.forEach { editor.remove(it) }
+                                editor.putString("albums", encoded)
+                                    .putLong("verifiedFavoritesAt", verifyAfter).apply()
+                                repo.auth.updateFavoriteCount(session, rows.size)
+                            }
+                        }
                         signatures.keys.retainAll(rows.keys)
                         signatures.putAll(loadSignatures(uid, rows.keys - signatures.keys))
                     }
@@ -211,6 +233,7 @@ internal class FavoriteCovers(
                 } catch (cancel: kotlinx.coroutines.CancellationException) {
                     throw cancel
                 } catch (e: Exception) {
+                    retryAt = System.currentTimeMillis() + 15 * 60_000L
                     Log.d(LOG_TAG, "Favorite indexing interrupted: "+e.javaClass.simpleName)
                 } finally {
                     if (repo.auth.accountSession === session) publish(uid, rows, signatures, syncing = false, catalogReady = catalogReady)
@@ -304,6 +327,7 @@ internal suspend fun readCompleteFavoriteCatalog(
                 ?: throw JmException.Parse()
             total = maxOf(total, reported)
             val valid = response.list.filter { (it.id.toLongOrNull() ?: 0) > 0 }
+            if (valid.size != response.list.size) throw JmException.Parse()
             if (reported == 0 && valid.isNotEmpty()) throw JmException.Parse()
             valid.forEach { entries[it.id] = it }
             if (!seen.addAll(valid.map(AlbumBrief::id)) || seen.size >= total) break
@@ -313,11 +337,21 @@ internal suspend fun readCompleteFavoriteCatalog(
 
     val newestTotal = read(fetchNewest)
     var reportedTotal = newestTotal
+    var confirmedShrink = false
     if (entries.size < maxOf(expected, newestTotal) || newestTotal >= 1200) {
-        reportedTotal = maxOf(newestTotal, read(fetchUpdated))
+        val first = entries.keys.toSet()
+        val second = linkedMapOf<String, AlbumBrief>()
+        val alternate = read { page ->
+            fetchUpdated(page).also { response ->
+                response.list.forEach { second[it.id] = it }
+            }
+        }
+        reportedTotal = maxOf(newestTotal, alternate)
+        confirmedShrink = newestTotal < expected && newestTotal == alternate &&
+            first.size == newestTotal && first == second.keys && newestTotal < 1200
     }
     // At the service cap the page totals alone cannot prove that no IDs were omitted.
-    if ((reportedTotal == 1200 && expected <= 1200) || entries.size < maxOf(expected, reportedTotal)) {
+    if ((reportedTotal == 1200 && expected <= 1200) || (!confirmedShrink && entries.size < maxOf(expected, reportedTotal))) {
         throw JmException.Parse()
     }
     return entries

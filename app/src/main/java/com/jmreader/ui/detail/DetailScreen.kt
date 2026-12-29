@@ -1,5 +1,6 @@
 package com.jmreader.ui.detail
 
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -115,7 +116,7 @@ internal fun DetailScreen(
         previewKey?.let { previewCache.get(it) ?: DetailPreviewState<android.graphics.Bitmap>(it.chapterId) }
     }
     LaunchedEffect(preview, isActive) {
-        if (isActive && preview != null) preview.loadThumbnails(repo, albumId)
+        if (isActive && preview != null) preview.loadThumbnails(repo)
     }
     LaunchedEffect(preview, preview?.completed) {
         if (previewKey != null && preview?.completed == true) previewCache.put(previewKey, preview)
@@ -162,7 +163,7 @@ internal fun DetailScreen(
         containerColor = IosGroupedBg,
         topBar = { IosNavigationBar(title = "作品詳情", onBack = onBack) },
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
+        Box(Modifier.fillMaxSize().padding(padding).imePadding()) {
             val album = detail
             val listState = rememberLazyListState()
             val atTop by remember(listState) { derivedStateOf { !listState.canScrollBackward } }
@@ -224,7 +225,7 @@ internal fun DetailScreen(
                             onReadFirst = {
                                 val first = chapters.firstOrNull()
                                 if (first != null) {
-                                    onRead(first.id, first.title)
+                                    onRead(first.id, chapterLabel(album.name, first.title))
                                 } else {
                                     onRead(album.id, album.name)
                                 }
@@ -302,7 +303,7 @@ internal fun DetailScreen(
                                 taskByCid = taskByCid,
                                 downloadsReady = downloadsReady,
                                 reversed = chaptersReversed,
-                                onRead = { chapter -> onRead(chapter.id, chapter.title) },
+                                onRead = { chapter -> onRead(chapter.id, chapterLabel(readyAlbum.name, chapter.title)) },
                                 onToggleOrder = { chaptersReversed = !chaptersReversed },
                                 onDownloadAll = {
                                     scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -366,7 +367,7 @@ internal fun DetailScreen(
                             resumeCid = resume?.cid,
                             taskByCid = taskByCid,
                             downloadsReady = downloadsReady,
-                            onRead = { chapter -> onRead(chapter.id, chapter.title) },
+                            onRead = { chapter -> onRead(chapter.id, chapterLabel(readyAlbum.name, chapter.title)) },
                             onDownload = { chapter ->
                                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
                                     ensureActive()
@@ -538,3 +539,6 @@ private fun showBatchEnqueueToast(toast: Toaster, result: BatchEnqueueResult, em
         )
     }
 }
+
+internal fun chapterLabel(work: String, chapter: String): String =
+    if (work.isBlank() || chapter.startsWith(work)) chapter else "$work · $chapter"

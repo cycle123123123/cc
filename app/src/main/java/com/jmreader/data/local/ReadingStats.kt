@@ -45,6 +45,7 @@ class ReadingStats private constructor(context: Context) {
     val state: StateFlow<ReadingStatsSnapshot> = _state.asStateFlow()
 
     /** 结束一次阅读会话。 */
+    @Synchronized
     fun record(seconds: Long, pages: Int, albumId: Long) {
         if (seconds <= 0 && pages <= 0) return
         val safeSeconds = seconds.coerceAtLeast(0)
@@ -74,12 +75,14 @@ class ReadingStats private constructor(context: Context) {
         persist(next)
     }
 
+    @Synchronized
     fun reset() {
         _state.value = ReadingStatsSnapshot()
         runCatching { prefs.edit().clear().apply() }
     }
 
     /** 从备份恢复（整体替换）。 */
+    @Synchronized
     fun restore(snapshot: ReadingStatsSnapshot) {
         val persisted = Persisted(
             totalSeconds = snapshot.totalSeconds.coerceAtLeast(0),

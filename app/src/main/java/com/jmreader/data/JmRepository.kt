@@ -73,7 +73,7 @@ class JmRepository(context: Context) {
     private val hostBenchmark = HostBenchmark(http, json, PROBE_TIMEOUT_MS)
 
     /** 信封层：拼参数、签名头、解密；仓库只管线路与重试。 */
-    private val jmHttp = JmHttp(http, json, auth)
+    private val jmHttp = JmHttp(http, json)
 
     /** 线路发现与 `/setting` 元信息。 */
     private val hosts = HostManager(prefs, json, http, hostBenchmark, jmHttp)
@@ -114,7 +114,7 @@ class JmRepository(context: Context) {
     // 避免「JmRepository 构造 PageLoader、PageLoader 又构造 DownloadRepository」的初始化环。
     private val pageLoader = PageLoader(
         pageCache = pageCache,
-        localPage = { cid, page -> DownloadRepository.of(appContext).pageFile(cid, page) },
+        localPage = { cid, page, url -> DownloadRepository.of(appContext).readablePage(cid, page, url) },
     ) { url -> fetchBytes(url) }
     private val pages = PageRepository(
         pageCache = pageCache,
@@ -122,6 +122,7 @@ class JmRepository(context: Context) {
         http = http,
         fetchBytes = { url -> fetchBytes(url) },
         comicRead = { cid -> comicRead(cid) },
+        downloaded = { cid, page -> DownloadRepository.of(appContext).readablePage(cid, page.page, page.image) != null },
     )
 
     val imgBase: String get() = hosts.imgBase
@@ -174,12 +175,36 @@ class JmRepository(context: Context) {
 
     suspend fun history(page: Int): HistoryPage = account.history(page)
 
-    /** 收藏 / 取消收藏（toggle），返回 type = add / remove。 */
-    suspend fun toggleFavorite(aid: Long): FavoriteToggleResult {
-        val sessionAtStart = auth.accountSession
-        return account.toggleFavorite(aid).also {
-            catalog.invalidateAlbum(aid, sessionAtStart ?: auth.accountSession)
+    private val mutations = java.util.concurrent.ConcurrentHashMap.newKeySet<Triple<Any?, Long, String>>()
+    private val changes = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val favoriteChanges: kotlinx.coroutines.flow.StateFlow<Long> get() = changes
+
+    private suspend fun <T> mutate(aid: Long, action: String, send: suspend () -> T): T {
+        val session = auth.accountSession
+        val key = Triple(session, aid, action)
+        if (!mutations.add(key)) throw com.jmreader.data.model.JmException.InProgress()
+        try {
+            return send()
+        } finally {
+            catalog.invalidateAlbum(aid, session)
+            mutations.remove(key)
         }
+    }
+
+    suspend fun toggleFavorite(aid: Long): FavoriteToggleResult = mutate(aid, "favorite") {
+        val owner = auth.accountSession
+        account.toggleFavorite(aid).also { result ->
+            synchronized(auth) {
+                val old = auth.member.value?.totalFavorites ?: 0
+                auth.updateFavoriteCount(owner, old + if (result.type == "add") 1 else -1)
+                changes.value++
+            }
+        }
+    }
+
+    internal suspend fun freshAlbum(aid: Long): AlbumDetail {
+        catalog.invalidateAlbum(aid, auth.accountSession)
+        return catalog.album(aid)
     }
 
     suspend fun addFavoriteFolder(name: String): SimpleResult = account.addFavoriteFolder(name)
@@ -198,12 +223,7 @@ class JmRepository(context: Context) {
     suspend fun randomRecommend(): List<AlbumBrief> = browse.randomRecommend()
 
     /** 点赞（切换）。接口为 POST like，form 里带 id。 */
-    suspend fun toggleLike(aid: Long): Boolean {
-        val sessionAtStart = auth.accountSession
-        return account.toggleLike(aid).also {
-            catalog.invalidateAlbum(aid, sessionAtStart ?: auth.accountSession)
-        }
-    }
+    suspend fun toggleLike(aid: Long): Boolean = mutate(aid, "like") { account.toggleLike(aid) }
 
     /** 发表评论 / 回复（需要登录）。接口为 POST comment。 */
     suspend fun postComment(aid: Long, content: String, parentCommentId: String? = null): Boolean =
@@ -269,7 +289,15 @@ class JmRepository(context: Context) {
     /** 从 /album 的 series 字段提取目录；单本作品返回空列表。 */
     fun seriesChapters(detail: AlbumDetail): List<ChapterEntry> = SeriesParser.parse(detail.series)
 
-    private suspend fun fetchBytes(url: String): ByteArray = jmHttp.bytes(imageHosts.rewrite(url))
+    private suspend fun fetchBytes(url: String): ByteArray {
+        val selected = imageHosts.rewrite(url)
+        return try {
+            jmHttp.bytes(selected)
+        } catch (e: com.jmreader.data.model.JmException.Network) {
+            if (selected == url || imageShard != com.jmreader.core.JmConfig.IMAGE_SHARD_AUTO) throw e
+            jmHttp.bytes(url)
+        }
+    }
 
     companion object {
         @Volatile

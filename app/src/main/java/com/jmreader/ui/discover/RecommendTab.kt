@@ -108,6 +108,10 @@ internal fun RecommendTab(
             }
         }
 
+        if (error != null && albums.isNotEmpty()) {
+            Text(error.orEmpty() + " · 點擊重試", color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.clickable { scope.launch { load() } }.padding(12.dp))
+        }
         Box(Modifier.fillMaxSize()) {
             when {
                 loading && albums.isEmpty() -> CircularProgressIndicator(color = IosBlue, modifier = Modifier.align(Alignment.Center))

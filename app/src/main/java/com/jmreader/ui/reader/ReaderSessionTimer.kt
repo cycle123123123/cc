@@ -51,3 +51,14 @@ internal class ReaderSessionTimer(
         activeSinceMs = null
     }
 }
+
+internal class ReaderAccounting {
+    private var seconds = 0L
+    private var pages = 0
+    fun flush(elapsed: Long, seen: Int, record: (Long, Int) -> Unit) {
+        if (elapsed < 5 && seen <= 1 || elapsed == seconds && seen == pages) return
+        record(elapsed - seconds, seen - pages)
+        seconds = elapsed
+        pages = seen
+    }
+}

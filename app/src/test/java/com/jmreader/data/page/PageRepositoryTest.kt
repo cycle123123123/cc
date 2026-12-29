@@ -35,6 +35,8 @@ class PageRepositoryTest {
 
     @After
     fun tearDown() {
+        http.dispatcher.executorService.shutdown()
+        http.connectionPool.evictAll()
         root.deleteRecursively()
     }
 
@@ -45,7 +47,7 @@ class PageRepositoryTest {
         pageCache = cache,
         pageLoader = PageLoader(
             pageCache = cache,
-            localPage = { _, _ -> null },
+            localPage = { _, _, _ -> null },
             fetchBytes = fetchBytes,
         ),
         http = http,
@@ -177,7 +179,7 @@ class PageRepositoryTest {
             comicRead = { cid -> comic(cid, count = 4) },
         )
 
-        target.prefetchChapter(104L)
+        assertTrue(!target.prefetchChapter(104L))
 
         assertEquals(
             listOf(
@@ -204,7 +206,7 @@ class PageRepositoryTest {
             comicRead = { throw IOException("network error") },
         )
 
-        target.prefetchChapter(105L)
+        assertTrue(!target.prefetchChapter(105L))
 
         assertTrue(fetched.isEmpty())
         assertEquals(0L, cache.sizeBytes())

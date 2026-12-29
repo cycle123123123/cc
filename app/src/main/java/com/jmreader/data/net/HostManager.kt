@@ -1,6 +1,10 @@
 package com.jmreader.data.net
 
 import android.content.SharedPreferences
+import com.jmreader.core.runCatchingCancellable
+import kotlinx.coroutines.CancellationException
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.util.concurrent.TimeUnit
 
 import com.jmreader.core.JmConfig
 import com.jmreader.core.JmCrypto
@@ -10,6 +14,9 @@ import com.jmreader.data.model.AppSetting
 import com.jmreader.data.model.JmException
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -44,6 +51,7 @@ internal class HostManager(
 
     /** 线路发现/切换要串行，用 Mutex 而不是 @Synchronized（里面会挂起）。 */
     private val initMutex = Mutex()
+    private var lastAttempt: Long? = null
 
     /** /setting 里的版本信息，用于协议更新提示。缓存 10 分钟。 */
     @Volatile
@@ -64,7 +72,7 @@ internal class HostManager(
                 runCatching { json.decodeFromString(AppSetting.serializer(), raw) }.getOrNull()?.let {
                     cachedSetting = it
                     cachedSettingAt = at
-                    if (it.imgHost.isNotBlank()) imgBase = it.imgHost
+                    imageOrigin(it.imgHost)?.let { origin -> imgBase = origin }
                     return@withContext it
                 }
             }
@@ -75,7 +83,7 @@ internal class HostManager(
         val setting = json.decodeFromString(AppSetting.serializer(), jmHttp.get(base, "setting", emptyMap()))
         cachedSetting = setting
         cachedSettingAt = now
-        if (setting.imgHost.isNotBlank()) imgBase = setting.imgHost
+        imageOrigin(setting.imgHost)?.let { imgBase = it }
         prefs.edit()
             .putString(KEY_SETTING_JSON, json.encodeToString(AppSetting.serializer(), setting))
             .putLong(KEY_SETTING_AT, now)
@@ -96,12 +104,13 @@ internal class HostManager(
             if (apiBase != null) return
 
             // 有缓存线路就直接用，把「拉线路清单 + 探测 setting」留给真正的失败路径
-            prefs.getString(KEY_API_BASE, null)?.let { cached ->
+            prefs.getString(KEY_API_BASE, null)?.let(::apiOrigin)?.let { origin ->
+                val cached = "$origin/"
                 apiBase = cached
                 runCatching {
                     val raw = prefs.getString(KEY_SETTING_JSON, null) ?: return@runCatching
                     val setting = json.decodeFromString(AppSetting.serializer(), raw)
-                    if (setting.imgHost.isNotBlank()) imgBase = setting.imgHost
+                    imageOrigin(setting.imgHost)?.let { imgBase = it }
                 }
                 return
             }
@@ -121,9 +130,10 @@ internal class HostManager(
     }
 
     fun adopt(probe: HostBenchmark.Probe) {
-        apiBase = probe.base
         val setting = probe.setting ?: return
-        imgBase = setting.imgHost.ifBlank { JmConfig.IMG_HOST_FALLBACK }
+        val origin = apiOrigin(probe.base) ?: return
+        apiBase = "$origin/"
+        imgBase = imageOrigin(setting.imgHost) ?: JmConfig.IMG_HOST_FALLBACK
         prefs.edit()
             .putString(KEY_API_BASE, probe.base)
             .putString(KEY_SETTING_JSON, json.encodeToString(AppSetting.serializer(), setting))
@@ -139,7 +149,7 @@ internal class HostManager(
     suspend fun optimizeHost(force: Boolean = false) = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         if (!force && now - prefs.getLong(KEY_BENCH_AT, 0) < BENCH_TTL_MS) return@withContext
-        val current = apiBase ?: prefs.getString(KEY_API_BASE, null) ?: return@withContext
+        val current = apiBase ?: return@withContext
 
         val candidates = LinkedHashSet<String>().apply {
             add(current)
@@ -147,41 +157,53 @@ internal class HostManager(
         }
         val best = hostBenchmark.best(candidates) ?: return@withContext
         prefs.edit().putLong(KEY_BENCH_AT, now).apply()
-        if (best.base != current) adopt(best)
+        initMutex.withLock { if (apiBase == current && best.base != current) adopt(best) }
     }
 
     /** 请求失败时重新发现线路；返回新的 base 或 null。 */
-    suspend fun recoverBase(): String? = initMutex.withLock {
-        apiBase = null
-        runCatching { rediscover() }
+    suspend fun recoverBase(failed: String): String? = initMutex.withLock {
+        if (apiBase != failed) return@withLock apiBase
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (lastAttempt != null && now - lastAttempt!! < 5_000L) return@withLock apiBase
+        runCatchingCancellable { rediscover() }
+        lastAttempt = android.os.SystemClock.elapsedRealtime()
         apiBase
     }
 
     /** 拉取并解密线路清单。失败不影响后续兜底逻辑。 */
     private suspend fun collectNetworkHosts(target: MutableSet<String>) {
-        for (url in JmConfig.SERVER_LIST_URLS) {
-            try {
-                val request = Request.Builder().url(url).build()
-                val raw = http.newCall(request).awaitResponse().use { it.body?.string().orEmpty() }
-                if (raw.isBlank()) continue
+        // 各清单互为镜像。首个有效结果即取消其余请求，避免超时串联。
+        val hosts = channelFlow<Set<String>> {
+            for (url in JmConfig.SERVER_LIST_URLS) launch(Dispatchers.IO) {
+                val found = linkedSetOf<String>()
+                try {
+                    val request = Request.Builder().url(url).build()
+                    val call = http.newCall(request)
+                    call.timeout().timeout(3, TimeUnit.SECONDS)
+                    val raw = call.awaitResponse().use { it.body?.string().orEmpty() }
+                    if (raw.isBlank()) return@launch
 
-                val root = json.parseToJsonElement(JmCrypto.decryptHostList(raw)).jsonObject
-                val list = root["jm3_Server"]?.jsonArray
-                    ?: runCatching { root["Server"]?.jsonArray }.getOrNull()
-                    ?: continue
+                    val root = json.parseToJsonElement(JmCrypto.decryptHostList(raw)).jsonObject
+                    val list = root["jm3_Server"]?.jsonArray
+                        ?: runCatching { root["Server"]?.jsonArray }.getOrNull()
+                        ?: return@launch
 
-                for (element in list) {
-                    val host = when (element) {
-                        is JsonArray -> element.firstOrNull()?.jsonPrimitive?.contentOrNull
-                        else -> runCatching { element.jsonPrimitive.contentOrNull }.getOrNull()
+                    for (element in list) {
+                        val host = when (element) {
+                            is JsonArray -> element.firstOrNull()?.jsonPrimitive?.contentOrNull
+                            else -> runCatching { element.jsonPrimitive.contentOrNull }.getOrNull()
+                        }
+                        if (host != null && found.size < 16) apiOrigin("https://$host")?.let { found.add("$it/") }
                     }
-                    if (!host.isNullOrBlank()) target.add("https://$host/")
+                    if (found.isNotEmpty()) send(found)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // 其余镜像或内置线路兜底
                 }
-                if (target.isNotEmpty()) return
-            } catch (_: Throwable) {
-                // 换下一个下发地址
             }
-        }
+        }.firstOrNull()
+        if (hosts != null) target.addAll(hosts)
     }
 
     companion object {
@@ -192,4 +214,29 @@ internal class HostManager(
         private const val SETTING_TTL_MS = 10L * 60L * 1000L
         private const val BENCH_TTL_MS = 30L * 60L * 1000L
     }
+}
+
+/** 仅接受 HTTPS 域名源，拒绝含用户信息、端口、路径或查询参数的线路。 */
+internal fun validOrigin(raw: String): String? {
+    if (!raw.startsWith("https://") || raw.removePrefix("https://").removeSuffix("/").any { it in "/@?#:\\" || it.isWhitespace() }) return null
+    val url = raw.toHttpUrlOrNull() ?: return null
+    val labels = url.host.split('.')
+    if (labels.size < 2 || labels.last().none { it.isLetter() } ||
+        labels.any { !it.matches(Regex("[a-z0-9-]{1,63}")) || it.startsWith('-') || it.endsWith('-') }
+    ) return null
+    return "https://${url.host}"
+}
+
+/** 动态线路限于已知服务域名及其子域，新增独立域名需要在配置中登记。 */
+internal fun apiOrigin(raw: String): String? = validOrigin(raw)?.takeIf { origin ->
+    val host = origin.removePrefix("https://")
+    JmConfig.BUILTIN_HOSTS.any { known ->
+        val root = known.removePrefix("www.")
+        host == root || host.endsWith(".$root")
+    }
+}
+
+internal fun imageOrigin(raw: String): String? = validOrigin(raw)?.takeIf { origin ->
+    val host = origin.removePrefix("https://")
+    host in JmConfig.IMAGE_SHARDS || host.matches(Regex("""cdn-msp[23]?[.]jmapiproxy[123][.]cc"""))
 }

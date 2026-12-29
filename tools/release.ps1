@@ -91,7 +91,8 @@ function Configure-GitHubNetwork {
         # 某些受限环境可能已锁定默认协议
     }
 
-    $sysProxy = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue).ProxyServer
+    $internet = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue)
+    $sysProxy = if ($internet.ProxyEnable -eq 1) { $internet.ProxyServer } else { $null }
     $proxyUsable = $false
     if ($sysProxy) {
         if ($sysProxy -notmatch '^https?://') { $sysProxy = "http://$sysProxy" }
@@ -263,7 +264,7 @@ function Get-VersionInfo {
         throw '无法从 app/build.gradle.kts 解析 versionCode'
     }
     $versionName = $nameMatch.Groups[1].Value.Trim()
-    if ($versionName -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
+    if ($versionName -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
         throw "versionName 格式无效: $versionName"
     }
     $versionCode = [int]$codeMatch.Groups[1].Value
@@ -521,7 +522,7 @@ try {
         }
         Write-Host '    计划步骤:'
         Write-Host '      1. 校验版本、干净工作区、固定 HEAD、origin 仓库、本地 tag 冲突'
-        Write-Host '      2. 构建 :app:assembleRelease 并校验 APK 与 output-metadata.json'
+        Write-Host '      2. 校验分支和历史版本，执行单测、Lint、:app:assembleRelease，核验版本与生产签名并归档 mapping'
         Write-Host '      3. 读取 token（仅真实发版），检查远端 tag 与已存在 Release/Draft 冲突'
         Write-Host '      4. 非强推执行 git push origin HEAD:main（校验 HEAD 仍为固定提交）'
         Write-Host "      5. 非强制创建并核验 tag $tag 指向 $targetCommit，非强推 refs/tags/$tag"
@@ -539,9 +540,18 @@ try {
 
     Write-Host "==> 目标版本 v$version (versionCode=$versionCode), 分支 $currentBranch, 固定 HEAD=$targetCommit"
 
+    if ($currentBranch -notin @('master', 'main')) { throw '只允许从 master/main 发版' }
+    $tags = Invoke-Git -Arguments @('for-each-ref', '--sort=-v:refname', '--format=%(refname:short)', 'refs/tags/v*')
+    $previous = $tags.Output | Where-Object { $_ -match '^v[0-9]+\.[0-9]+\.[0-9]+$' } | Select-Object -First 1
+    if ($tags.ExitCode -ne 0 -or -not $previous) { throw '无法确定上一正式版本，请先同步标签' }
+    $baseline = Invoke-Git -Arguments @('show', ($previous + ':app/build.gradle.kts'))
+    if ($baseline.ExitCode -ne 0 -or $baseline.Text -notmatch 'versionCode\s*=\s*([0-9]+)') { throw '旧版 versionCode 不可用' }
+    if ($versionCode -le [int]$Matches[1] -or [version]$version -le [version]$previous.Substring(1)) {
+        throw "版本号与 versionCode 都必须高于 $previous"
+    }
     # 4. 构建 release APK 并严格校验产物
     Write-Host '==> 构建 :app:assembleRelease'
-    $buildRes = Invoke-GradleBuild -Arguments @(':app:assembleRelease', '--console=plain')
+    $buildRes = Invoke-GradleBuild -Arguments @(':app:testDebugUnitTest', ':app:lintDebug', ':app:assembleRelease', '--console=plain')
     $buildSummary = @($buildRes.Output | Where-Object { $_ -match '^e: |FAILED|BUILD' })
     if ($buildSummary.Count -gt 0) {
         $buildSummary | ForEach-Object { Write-Host "    $_" }
@@ -561,6 +571,27 @@ try {
         -ExpectedAppId $expectedApplicationId `
         -ExpectedVersionName $version `
         -ExpectedVersionCode $versionCode
+    # 同时读取 APK 内清单，避免仅凭旁边的 output-metadata.json 放行旧包。
+    $aapt = Join-Path $env:ANDROID_HOME 'build-tools\35.0.0\aapt2'
+    $badging = @(& $aapt dump badging $apkInfo.Path)
+    $packageLine = "package: name='$expectedApplicationId' versionCode='$versionCode' versionName='$version'"
+    if ($LASTEXITCODE -ne 0 -or !$badging.Count -or !$badging[0].StartsWith($packageLine, [StringComparison]::Ordinal)) {
+        throw 'APK 内清单与目标包名或版本不匹配'
+    }
+    $signer = Join-Path $env:ANDROID_HOME 'build-tools\35.0.0\apksigner.bat'
+    $certs = @(& $signer verify --print-certs $apkInfo.Path)
+    $digests = @($certs | Where-Object { $_ -match '^Signer #[0-9]+ certificate SHA-256 digest:' })
+    if ($LASTEXITCODE -ne 0 -or $digests.Count -ne 1 -or
+        $digests[0] -notmatch '^Signer #1 certificate SHA-256 digest: 10e9689734c2408c7fff02a3f923fc98fbcf4efb13731c5faa066fc34a056611$') {
+        throw 'APK 生产签名不匹配'
+    }
+    $mapping = Join-Path $root 'app/build/outputs/mapping/release/mapping.txt'
+    if (!(Test-Path -LiteralPath $mapping -PathType Leaf) -or (Get-Item -LiteralPath $mapping).Length -eq 0) {
+        throw '缺少 R8 mapping'
+    }
+    $archive = Join-Path $root "release-mappings/$tag-$($apkInfo.Sha256)"
+    New-Item -ItemType Directory -Path $archive -Force | Out-Null
+    Copy-Item -LiteralPath $mapping -Destination (Join-Path $archive 'mapping.txt') -ErrorAction Stop
     Write-Host "    产物校验通过: size=$($apkInfo.Size) bytes, sha256=$($apkInfo.Sha256)"
 
     # 构建后再次确认源树仍干净、HEAD 未变化

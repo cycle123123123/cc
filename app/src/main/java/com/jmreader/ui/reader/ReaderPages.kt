@@ -52,21 +52,10 @@ import com.jmreader.data.page.PageStore
 import com.jmreader.ui.theme.IosBlue
 import com.jmreader.ui.theme.MotionEaseOut
 import kotlinx.coroutines.launch
-/**
- * 竖向条漫的一页。
- *
- * 单页自己管理加载状态：失败时可以点击重试，长按可交给外层弹「保存到相册」。
- * 缩放由外层容器统一处理，这里只负责单击/双击/长按的判定。
- */
+private data class PageLoad(val bitmap: Bitmap?, val failed: Boolean, val retry: () -> Unit)
+
 @Composable
-internal fun VerticalPage(
-    store: PageStore,
-    url: String,
-    page: Int,
-    onTap: () -> Unit,
-    onDoubleTap: (Offset) -> Unit,
-    onLongPress: (Bitmap) -> Unit,
-) {
+private fun rememberPage(store: PageStore, page: Int, url: String, active: Boolean, onVisible: () -> Unit): PageLoad {
     var bitmap by remember(store, page, url) { mutableStateOf(store.cached(page)) }
     var failed by remember(store, page, url) { mutableStateOf(false) }
     var reloadKey by remember(store, page, url) { mutableIntStateOf(0) }
@@ -78,11 +67,34 @@ internal fun VerticalPage(
         if (loaded != null) bitmap = loaded else failed = true
     }
 
+    LaunchedEffect(active, bitmap) { if (active && bitmap != null) onVisible() }
+    return PageLoad(bitmap, failed) { reloadKey++ }
+}
+
+/**
+ * 竖向条漫的一页。
+ *
+ * 单页自己管理加载状态：失败时可以点击重试，长按可交给外层弹「保存到相册」。
+ * 缩放由外层容器统一处理，这里只负责单击/双击/长按的判定。
+ */
+@Composable
+internal fun VerticalPage(
+    activePage: Boolean,
+    onVisible: () -> Unit,
+    store: PageStore,
+    url: String,
+    page: Int,
+    onTap: () -> Unit,
+    onDoubleTap: (Offset) -> Unit,
+    onLongPress: (Bitmap) -> Unit,
+) {
+    val (bitmap, failed, retry) = rememberPage(store, page, url, activePage, onVisible)
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 480.dp)
-            .pointerInput(page) {
+            .pointerInput(store, page, url, bitmap) {
                 detectTapGestures(
                     onTap = { onTap() },
                     onDoubleTap = { onDoubleTap(it) },
@@ -103,7 +115,7 @@ internal fun VerticalPage(
             failed -> PageFailed(
                 page = page,
                 isLocal = url.startsWith(LOCAL_PREFIX),
-                onRetry = { reloadKey++ },
+                onRetry = retry,
             )
 
             else -> CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
@@ -113,6 +125,8 @@ internal fun VerticalPage(
 
 @Composable
 internal fun HorizontalPage(
+    activePage: Boolean,
+    onVisible: () -> Unit,
     store: PageStore,
     url: String,
     page: Int,
@@ -122,25 +136,16 @@ internal fun HorizontalPage(
     animate: Boolean,
     pageOffset: Float,
 ) {
-    var bitmap by remember(store, page, url) { mutableStateOf(store.cached(page)) }
-    var failed by remember(store, page, url) { mutableStateOf(false) }
-    var reloadKey by remember(store, page, url) { mutableIntStateOf(0) }
-
-    LaunchedEffect(store, page, url, reloadKey) {
-        if (bitmap != null) return@LaunchedEffect
-        failed = false
-        val loaded = store.load(url, page)
-        if (loaded != null) bitmap = loaded else failed = true
-    }
+    val (bitmap, failed, retry) = rememberPage(store, page, url, activePage, onVisible)
 
     val image = bitmap
     if (image == null) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().pointerInput(page) { detectTapGestures(onTap = onTap) }, contentAlignment = Alignment.Center) {
             if (failed) {
                 PageFailed(
                     page = page,
                     isLocal = url.startsWith(LOCAL_PREFIX),
-                    onRetry = { reloadKey++ },
+                    onRetry = retry,
                 )
             } else {
                 CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
@@ -176,8 +181,8 @@ internal fun ZoomablePage(
     onTransform: ((Float, Offset) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
-    val animScale = remember(bitmap) { Animatable(1f) }
-    val animOffset = remember(bitmap) { Animatable(Offset.Zero, Offset.VectorConverter) }
+    val animScale = remember(description) { Animatable(1f) }
+    val animOffset = remember(description) { Animatable(Offset.Zero, Offset.VectorConverter) }
     var size by remember { mutableStateOf(IntSize.Zero) }
 
     LaunchedEffect(animScale.value) { onZoomChanged(animScale.value > 1.01f) }
@@ -186,13 +191,17 @@ internal fun ZoomablePage(
         modifier = Modifier
             .fillMaxSize()
             .onSizeChanged { size = it }
-            .pointerInput(bitmap) {
-                // 只处理双指手势，单指留给 Pager 翻页
+            .pointerInput(description) {
+                // 未放大时单指留给 Pager，放大后越过触摸阈值再接管。
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
+                    val start = awaitFirstDown(requireUnconsumed = false).position
+                    var dragging = false
                     do {
                         val event = awaitPointerEvent()
-                        if (event.changes.size >= 2) {
+                        if (event.changes.size >= 2 || animScale.value > 1.01f &&
+                            (event.changes.first().position - start).getDistance() > viewConfiguration.touchSlop
+                        ) dragging = true
+                        if (dragging && event.changes.any { it.pressed }) {
                             val newScale = (animScale.value * event.calculateZoom()).coerceIn(1f, 4f)
                             val newOffset = if (newScale <= 1f) {
                                 Offset.Zero
@@ -216,7 +225,9 @@ internal fun ZoomablePage(
                         val spec = tween<Float>(220, easing = MotionEaseOut)
                         val offsetSpec = tween<Offset>(220, easing = MotionEaseOut)
                         scope.launch { animScale.animateTo(targetScale, spec) }
-                        scope.launch { animOffset.animateTo(Offset.Zero, offsetSpec) }
+                        val center = Offset(size.width / 2f, size.height / 2f)
+                        val target = clampOffset((center - it) * (targetScale - 1f), size, targetScale)
+                        scope.launch { animOffset.animateTo(target, offsetSpec) }
                     },
                     onLongPress = { onLongPress(bitmap) },
                 )

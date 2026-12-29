@@ -1,5 +1,11 @@
 package com.jmreader.data.net
 
+import com.jmreader.data.model.JmException
+import com.jmreader.data.model.ManifestValidation
+import com.jmreader.data.model.validateManifest
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import com.jmreader.core.TtlCache
 import com.jmreader.core.runCatchingCancellable
 import com.jmreader.data.JmRepository
@@ -76,8 +82,15 @@ internal class CatalogApi(
     suspend fun comicRead(id: Long): ComicRead {
         readCache.get(id)?.let { return it }
         val comic = fetcher.fetch("comic_read", mapOf("id" to id.toString()), ComicRead.serializer())
-        readCache.put(id, comic)
-        return comic
+        val valid = when (val result = validateManifest(comic)) {
+            is ManifestValidation.Invalid -> throw JmException.Manifest(result.error)
+            is ManifestValidation.Valid -> result
+        }
+        if (valid.pages.any { it.image.toHttpUrlOrNull() == null }) throw JmException.Parse()
+        val normalized = comic.copy(id = comic.id.takeIf { it > 0 } ?: id,
+            images = valid.pages, totalPage = valid.totalPages)
+        readCache.put(id, normalized)
+        return normalized
     }
 
     /**
@@ -91,8 +104,15 @@ internal class CatalogApi(
         return fetcher.fetch("search", params, SearchPage.serializer())
     }
 
-    suspend fun categories(): CategoryResponse =
-        fetcher.fetch("categories", emptyMap(), CategoryResponse.serializer())
+    private val categoryLock = Mutex()
+    private val categoryCache = TtlCache<Unit, CategoryResponse>(1, 60_000)
+    suspend fun categories(): CategoryResponse = categoryLock.withLock {
+        categoryCache.get(Unit) ?: fetcher.fetch("categories", emptyMap(), CategoryResponse.serializer()).also {
+            if (it.categories.any { category -> category.slug.isNotBlank() } && it.blocks.isNotEmpty()) {
+                categoryCache.put(Unit, it)
+            }
+        }
+    }
 
     /** 分类浏览：c = 分类 slug，o = 排序（""/mv/mp/tf/old），page 从 1 开始。 */
     suspend fun categoryList(slug: String, order: String, page: Int): SearchPage {

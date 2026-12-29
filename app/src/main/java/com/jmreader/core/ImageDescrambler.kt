@@ -17,7 +17,7 @@ object ImageDescrambler {
      * @param scrambleId 接口返回的 scramble_id
      * @param key        图片文件名去掉扩展名，例如 "00001"
      */
-    fun decode(src: Bitmap, aid: Long, scrambleId: Long, key: String): Bitmap {
+    fun decode(src: Bitmap, aid: Long, scrambleId: Long, key: String, originalHeight: Int = src.height): Bitmap {
         if (scrambleId <= 0L || aid < scrambleId) return src
 
         val segments = segmentCount(aid, key)
@@ -32,7 +32,7 @@ object ImageDescrambler {
         val paint = Paint(Paint.FILTER_BITMAP_FLAG)
 
         var dstTop = 0
-        for (strip in ScrambleParams.stripPlan(height, segments)) {
+        for (strip in ScrambleParams.scaledStripPlan(originalHeight, height, segments)) {
             canvas.drawBitmap(
                 src,
                 Rect(0, strip.srcTop, width, strip.srcTop + strip.height),

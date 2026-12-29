@@ -86,12 +86,14 @@ fun ReaderScreen(
     albumId: Long,
     cid: Long,
     title: String,
+    chaptersState: ReaderChaptersState,
     restoreProgress: Boolean = true,
     isActive: Boolean = true,
     onBack: () -> Unit = {},
     onOpenChapter: (Long, String) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
+    val saveWithPermission = com.jmreader.ui.reader.rememberGallerySaver()
     val container = LocalAppContainer.current
     val readerPrefs = container.readerPrefs
 
@@ -107,7 +109,7 @@ fun ReaderScreen(
     // 由 ReaderSessionState.current 保證不會把上一話的圖/頁碼串到新的一話。
     val session = remember(cid) { ReaderSessionState(albumId, cid, container) }
     // 目錄按 albumId 保活：切下一話時 cid 變了但目錄不能丟
-    val chaptersState = remember(albumId) { ReaderChaptersState(albumId, container) }
+    var retry by remember(cid) { mutableStateOf(0) }
     var uiVisible by remember { mutableStateOf(true) }
     var zoomed by remember { mutableStateOf(false) }
     // 条漫整体缩放：1f..3f，切话/切模式归位
@@ -170,7 +172,7 @@ fun ReaderScreen(
         }
     }
 
-    LaunchedEffect(cid) {
+    LaunchedEffect(cid, retry) {
         session.load()
     }
 
@@ -216,6 +218,12 @@ fun ReaderScreen(
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
     }
     var resumeGeneration by remember(lifecycleOwner) { mutableIntStateOf(0) }
+    val accounted = remember(sessionTimer) { ReaderAccounting() }
+    fun flushStats() {
+        accounted.flush(sessionTimer.elapsedMillis() / 1000, seenPages.size) { seconds, pages ->
+            readingStats.record(seconds, pages, currentAlbumId)
+        }
+    }
     DisposableEffect(lifecycleOwner, progressController, sessionTimer) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -230,6 +238,7 @@ fun ReaderScreen(
                 Lifecycle.Event.ON_STOP -> {
                     isResumed = false
                     sessionTimer.setReadable(false)
+                    flushStats()
                     progressController.captureAndFlushOnStop(isActive = currentIsActive)
                 }
                 else -> Unit
@@ -250,15 +259,14 @@ fun ReaderScreen(
         onDispose {
             // 退出或切话销毁时确保旧 cid 冻结并立即提交待落盘进度
             progressController.onDisposed()
-            val seconds = sessionTimer.finishSeconds()
-            val pages = seenPages.size
-            if (seconds >= 5 || pages > 1) readingStats.record(seconds, pages, currentAlbumId)
+            sessionTimer.finishSeconds()
+            flushStats()
         }
     }
 
     // store 綁定當前 cid：換話時舊 store 必須立刻作廢，
     // 否則它會用舊 cid 讀寫 PageCache（緩存鍵是 cid+頁碼），把上一話的圖當成新一話的圖。
-    val store = remember(cid, data?.id, data?.scrambleId, shard) {
+    val store = remember(cid, data, shard) {
         data?.let {
             PageStore(
                 repo = repo,
@@ -330,7 +338,7 @@ fun ReaderScreen(
         scope.launch {
             val best = repo.benchmarkImageHosts(sample)
             if (best != null) {
-                shard = JmConfig.IMAGE_SHARD_BEST
+                shard = repo.imageShard
                 toast("已選 圖源 ${best.first}（${best.second}ms）", false)
             } else {
                 toast("測速失敗，請稍後再試", false)
@@ -358,7 +366,7 @@ fun ReaderScreen(
             readerPrefs.flush()
             container.readingHistory.flush()
         }
-        currentOnOpenChapter(newCid, newTitle)
+        currentOnOpenChapter(newCid, com.jmreader.ui.detail.chapterLabel(chaptersState.workTitle, newTitle))
     }
 
     // 阅读进度：仅在本章节位置就绪、页列表非空且当前可交互时记录，避免写入旧 cid 或切模式过渡位置
@@ -372,32 +380,34 @@ fun ReaderScreen(
     }
 
     // 预取当前页和后 3 页（首次打开时就是 1-4 页）
-    LaunchedEffect(currentIndex, data?.id, mode, cid) {
+    LaunchedEffect(currentIndex, data, mode, cid, store, isActive) {
+        if (!isActive) return@LaunchedEffect
         val comic = data ?: return@LaunchedEffect
         if (comic.images.isEmpty()) return@LaunchedEffect
-        seenPages.add(currentIndex)
-        val next = comic.images.drop(currentIndex).take(4).map { it.image to it.page }
+        if (currentIndex !in comic.images.indices) return@LaunchedEffect
+        val next = comic.images.subList(currentIndex, minOf(comic.images.size, currentIndex + 4)).map { it.image to it.page }
         store?.prefetch(next)
     }
 
     // 首次进入阅读器时后台测一次图源，之后 24 小时内不再测
-    LaunchedEffect(data?.id) {
+    LaunchedEffect(data?.images?.firstOrNull()?.image) {
         val sample = data?.images?.firstOrNull()?.image ?: return@LaunchedEffect
         runCatchingCancellable { repo.maybeAutoBenchmarkImageHost(sample) }
     }
 
     // 快看到末尾时预取下一话的前 3 页：以当前话与候选 nextCid 为稳定 key，
     // 留在末三页时不因翻页取消重启，离开窗口取消，完成后才标记以便未完成时重试。
-    val prefetchedChapters = remember(cid) { mutableSetOf<Long>() }
+    val prefetchedChapters = remember(cid, shard) { mutableSetOf<Long>() }
     val nextPrefetchCid = nextChapterToPrefetch(
         cid = cid,
         pageCount = images.size,
         currentIndex = currentIndex,
         chapters = chapters,
     )
-    LaunchedEffect(cid, nextPrefetchCid) {
+    LaunchedEffect(cid, nextPrefetchCid, shard, isActive) {
+        if (!isActive) return@LaunchedEffect
         val nextCid = nextPrefetchCid ?: return@LaunchedEffect
-        runChapterPrefetch(nextCid, prefetchedChapters) { repo.prefetchChapter(it) }
+        runChapterPrefetch(nextCid, prefetchedChapters) { check(repo.prefetchChapter(it)) }
     }
 
     // 音量键翻页：仅当前活动章节订阅，避免切话动画期间旧章节消费事件
@@ -447,9 +457,9 @@ fun ReaderScreen(
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         when {
-            session.error != null -> Text(
-                text = session.error.orEmpty(),
-                color = MaterialTheme.colorScheme.error,
+            session.error != null -> com.jmreader.ui.components.ErrorState(
+                message = session.error.orEmpty(),
+                onRetry = { retry++ },
                 modifier = Modifier.align(Alignment.Center),
             )
 
@@ -498,6 +508,8 @@ fun ReaderScreen(
                                     store = pageStore,
                                     url = page.image,
                                     page = page.page,
+                                    onVisible = { seenPages.add(page.page) },
+                                    activePage = images.getOrNull(currentIndex)?.page == page.page && isReadable,
                                     onTap = { uiVisible = !uiVisible },
                                     onDoubleTap = { offset ->
                                         if (vScale > 1.01f) zoomVerticalTo(1f, offset.x)
@@ -560,7 +572,9 @@ fun ReaderScreen(
                                         }
                                     }
                                 },
-                                onZoomChanged = { zoomed = it },
+                                onVisible = { seenPages.add(page.page) },
+                                activePage = index == currentIndex && isReadable,
+                                onZoomChanged = { if (index == pagerState.currentPage) zoomed = it },
                                 onLongPress = { bitmap -> saveTarget = bitmap to page.page },
                                 animate = animate,
                                 pageOffset = (pagerState.currentPage - index) + pagerState.currentPageOffsetFraction,
@@ -707,7 +721,7 @@ fun ReaderScreen(
                         onClick = {
                             saveTarget = null
                             scope.launch {
-                                val result = savePageToGallery(context, bitmap, cid, page)
+                                val result = saveWithPermission(bitmap, cid, page)
                                 toast(
                                     result.fold(
                                         onSuccess = { "已保存到相冊 Pictures/JMReader" },

@@ -90,7 +90,7 @@ fun BlocksScreen(repo: JmRepository, onBack: () -> Unit) {
         ) {
             item {
                 Text(
-                    text = "對首頁、搜尋、發現皆生效，收藏列表本身不過濾。關鍵字會比對標題、作者、分類與詳情頁標籤。",
+                    text = "對首頁、搜尋、發現皆生效，收藏列表本身不過濾。列表關鍵字比對標題、作者和分類，不含詳情頁標籤。",
                     fontSize = 12.sp,
                     color = IosLabelSecondary,
                 )

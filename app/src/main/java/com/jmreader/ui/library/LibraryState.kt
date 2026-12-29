@@ -62,6 +62,7 @@ class LibraryState {
     val showClearHistory = mutableStateOf(false)
 
     /** 上一次成功刷新收藏 / 历史的时间；0 表示从未加载。 */
+    var seenFavoriteChange: Long = 0
     var favoritesAt: Long = 0L
     var historyAt: Long = 0L
 

@@ -62,7 +62,6 @@ import com.jmreader.data.JmRepository
 import com.jmreader.data.model.PageImage
 import com.jmreader.ui.common.rememberToaster
 import com.jmreader.ui.reader.ZoomablePage
-import com.jmreader.ui.reader.savePageToGallery
 import com.jmreader.ui.theme.IosFillGray
 import com.jmreader.ui.theme.IosHairline
 import com.jmreader.ui.theme.IosLabelPrimary
@@ -73,7 +72,6 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun PreviewStrip(
     repo: JmRepository,
-    albumId: Long,
     state: DetailPreviewState<Bitmap>,
 ) {
     val chapterId = state.chapterId
@@ -94,7 +92,7 @@ internal fun PreviewStrip(
             modifier = Modifier.padding(bottom = 8.dp),
         )
         if (state.failed) {
-            TextButton(onClick = { scope.launch { state.loadThumbnails(repo, albumId, retry = true) } }) { Text("預覽載入失敗，點擊重試") }
+            TextButton(onClick = { scope.launch { state.loadThumbnails(repo, retry = true) } }) { Text("預覽載入失敗，點擊重試") }
             if (thumbs.isEmpty()) return@Column
         }
         Row(
@@ -147,7 +145,7 @@ internal fun PreviewStrip(
     if (data != null && selection != null) {
         PreviewViewer(
             repo = repo,
-            albumId = albumId,
+            contentId = data.id.takeIf { it > 0 } ?: chapterId,
             chapterId = chapterId,
             scrambleId = data.scrambleId,
             pages = selection.first,
@@ -163,7 +161,7 @@ internal fun PreviewStrip(
 @Composable
 internal fun PreviewViewer(
     repo: JmRepository,
-    albumId: Long,
+    contentId: Long,
     chapterId: Long,
     scrambleId: Long,
     pages: List<PageImage>,
@@ -173,6 +171,7 @@ internal fun PreviewViewer(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val saveWithPermission = com.jmreader.ui.reader.rememberGallerySaver()
     val toast = rememberToaster()
     val scope = rememberCoroutineScope()
     val screenWidth = remember { context.resources.displayMetrics.widthPixels }
@@ -192,7 +191,7 @@ internal fun PreviewViewer(
         fun saveCurrent(bmp: Bitmap?, pageNumber: Int) {
             if (bmp == null) return
             scope.launch {
-                val res = savePageToGallery(context, bmp, chapterId, pageNumber)
+                val res = saveWithPermission(bmp, chapterId, pageNumber)
                 toast(
                     res.fold(
                         onSuccess = { "已保存到相冊 Pictures/JMReader" },
@@ -231,7 +230,7 @@ internal fun PreviewViewer(
                                 cid = chapterId,
                                 page = page.page,
                                 url = page.image,
-                                aid = albumId,
+                                aid = contentId,
                                 scrambleId = scrambleId,
                                 targetWidth = screenWidth,
                             )
@@ -252,7 +251,7 @@ internal fun PreviewViewer(
                                 bitmap = ready,
                                 description = "第 ${page.page} 頁",
                                 onTap = { requestDismiss() },
-                                onZoomChanged = { zoomed = it },
+                                onZoomChanged = { if (pageIndex == pager.currentPage) zoomed = it },
                                 onLongPress = { bmp -> saveCurrent(bmp, page.page) },
                                 onTransform = { scale, pan -> motion.updateTransform(pageIndex, scale, pan) },
                             )
@@ -325,7 +324,6 @@ internal fun PreviewViewer(
 
 internal suspend fun DetailPreviewState<Bitmap>.loadThumbnails(
     repo: JmRepository,
-    albumId: Long,
     retry: Boolean = false,
 ) {
     load(
@@ -335,7 +333,7 @@ internal suspend fun DetailPreviewState<Bitmap>.loadThumbnails(
                 cid = chapterId,
                 page = page.page,
                 url = page.image,
-                aid = albumId,
+                aid = data.id.takeIf { it > 0 } ?: chapterId,
                 scrambleId = data.scrambleId,
                 targetWidth = PREVIEW_WIDTH_PX,
             )
