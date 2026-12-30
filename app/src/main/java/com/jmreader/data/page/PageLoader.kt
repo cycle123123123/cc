@@ -10,6 +10,7 @@ import com.jmreader.data.model.JmException
 
 import java.io.File
 import java.io.IOException
+import kotlin.math.roundToInt
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -37,12 +38,15 @@ internal class PageLoader(
         aid: Long,
         scrambleId: Long,
         targetWidth: Int,
+        thumbnail: Boolean = false,
     ): Bitmap = withContext(Dispatchers.IO) {
         suspend fun decode(bytes: ByteArray): Bitmap = decodeSlots.withPermit {
             var originalHeight = 0
-            decodePageBytes(
+            // 乱序图直接降采样会把相邻条带的像素混在一起。先在像素预算内还原，再缩略。
+            val restoreFirst = thumbnail && scrambleId > 0 && aid >= scrambleId
+            val restored = decodePageBytes(
                 url = url,
-                targetWidth = targetWidth,
+                targetWidth = if (restoreFirst) Int.MAX_VALUE else targetWidth,
                 loadBytes = { bytes },
                 readBounds = { bytes ->
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -65,6 +69,14 @@ internal class PageLoader(
                     if (!bitmap.isRecycled) bitmap.recycle()
                 },
             )
+            val width = targetWidth.coerceAtLeast(1)
+            if (!thumbnail || restored.width <= width) return@withPermit restored
+            val height = (restored.height.toDouble() * width / restored.width).roundToInt().coerceAtLeast(1)
+            try {
+                Bitmap.createScaledBitmap(restored, width, height, true)
+            } finally {
+                restored.recycle()
+            }
         }
         currentCoroutineContext().ensureActive()
         val local = localPage(cid, page, url)

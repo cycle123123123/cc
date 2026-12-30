@@ -64,5 +64,6 @@ internal class PageRepository(
         aid: Long,
         scrambleId: Long,
         targetWidth: Int,
-    ): Bitmap = pageLoader.load(cid, page, url, aid, scrambleId, targetWidth)
+        thumbnail: Boolean = false,
+    ): Bitmap = pageLoader.load(cid, page, url, aid, scrambleId, targetWidth, thumbnail)
 }

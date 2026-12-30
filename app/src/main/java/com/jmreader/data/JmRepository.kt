@@ -280,7 +280,8 @@ class JmRepository(context: Context) {
         aid: Long,
         scrambleId: Long,
         targetWidth: Int,
-    ): Bitmap = pages.loadPage(cid, page, url, aid, scrambleId, targetWidth)
+        thumbnail: Boolean = false,
+    ): Bitmap = pages.loadPage(cid, page, url, aid, scrambleId, targetWidth, thumbnail)
 
     /** 从 /album 的 series 字段提取目录；单本作品返回空列表。 */
     fun seriesChapters(detail: AlbumDetail): List<ChapterEntry> = SeriesParser.parse(detail.series)

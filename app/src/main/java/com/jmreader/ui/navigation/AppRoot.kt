@@ -147,10 +147,10 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks, navigation: N
         }
     }
 
-    fun push(screen: Screen, from: Screen? = null) {
+    fun push(vararg screens: Screen, from: Screen? = null) {
         if (overlays.lastOrNull() !== from || (from == null && rootMotion.moving)) return
-        movingDetail = screen as? Screen.Detail
-        overlays.add(screen)
+        movingDetail = screens.last() as? Screen.Detail
+        overlays.addAll(screens.asList())
     }
 
     fun pop(from: Screen? = overlays.lastOrNull()) {
@@ -213,7 +213,12 @@ private fun AppNavigation(repo: JmRepository, clicks: CoverClicks, navigation: N
                             state = homeState,
                             isSelected = isSelected,
                             onOpen = { push(Screen.Detail(it, clicks.launch)) },
-                            onContinue = { item -> push(Screen.Reader(item.albumId, item.cid, item.title)) },
+                            onContinue = { item ->
+                                push(
+                                    Screen.Detail(item.albumId),
+                                    Screen.Reader(item.albumId, item.cid, item.title),
+                                )
+                            },
                             onSearch = { push(Screen.Search()) },
                         )
 

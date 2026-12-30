@@ -260,6 +260,7 @@ internal suspend fun DetailPreviewState<Bitmap>.loadThumbnails(
                 aid = data.id.takeIf { it > 0 } ?: chapterId,
                 scrambleId = data.scrambleId,
                 targetWidth = PREVIEW_WIDTH_PX,
+                thumbnail = true,
             )
         },
         retry = retry,
