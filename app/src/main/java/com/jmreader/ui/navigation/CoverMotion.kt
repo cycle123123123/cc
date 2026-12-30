@@ -12,13 +12,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -89,31 +87,31 @@ internal val DetailTopInset = 4.dp
 internal val DetailCardInset = 14.dp
 
 @Composable
-internal fun MovingCover(flight: CoverFlight, loading: Boolean) {
-    val moving = remember(flight.progress) { derivedStateOf { flight.progress.value < 1f } }
-    if (!loading && !moving.value) return
+internal fun MovingCover(flight: CoverFlight) {
     val anchor = remember { mutableStateOf<Offset?>(null) }
     Box(
         modifier = Modifier
-            .padding(start = DetailSideInset + DetailCardInset, top = DetailTopInset + DetailCardInset)
+            .padding(start = DetailSideInset, top = DetailTopInset)
+            .padding(DetailCardInset)
             .width(DetailCoverWidth)
             .aspectRatio(3f / 4f)
             .onGloballyPositioned { anchor.value = it.positionInRoot() }
             .graphicsLayer {
                 val target = anchor.value
                 val t = flight.progress.value
-                alpha = if (target == null) 0f else 1f - detailCoverReveal(t)
+                alpha = if (target == null) 0f else 1f - stationaryCoverAlpha(t)
                 if (target != null && size.width > 0f && size.height > 0f) {
-                    val destination = Rect(target, Size(size.width, size.height))
+                    val destination = Rect(target, size)
                     val frame = detailCoverFrame(flight.origin, destination, t)
                     val lift = sin(PI * t.coerceIn(0f, 1f)).toFloat().coerceAtLeast(0f)
                     transformOrigin = TransformOrigin(0f, 0f)
                     translationX = frame.left - target.x
-                    translationY = frame.top - target.y
-                    scaleX = frame.width / size.width
-                    scaleY = frame.height / size.height
+                    val scale = frame.width / size.width
+                    translationY = frame.center.y - size.height * scale / 2f - target.y
+                    scaleX = scale
+                    scaleY = scale
                     shape = RoundedCornerShape((10f + 2f * t).dp)
-                    shadowElevation = (2f + 16f * lift).dp.toPx()
+                    shadowElevation = (2f + 16f * lift + 2f * detailCoverReveal(t)).dp.toPx()
                     ambientShadowColor = Color.Black.copy(alpha = 0.22f)
                     spotShadowColor = Color.Black.copy(alpha = 0.28f)
                     clip = true
@@ -127,6 +125,8 @@ internal fun MovingCover(flight: CoverFlight, loading: Boolean) {
     }
 }
 
+
+internal fun stationaryCoverAlpha(progress: Float): Float = if (progress >= 1f) 1f else 0f
 
 internal fun detailCoverReveal(progress: Float): Float =
     ((progress - 0.80f) / 0.20f).coerceIn(0f, 1f)

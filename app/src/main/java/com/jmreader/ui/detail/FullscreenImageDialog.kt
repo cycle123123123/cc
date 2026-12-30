@@ -52,6 +52,7 @@ internal fun FullscreenImageDialog(
     flightBitmap: Bitmap?,
     origin: ViewerOrigin?,
     cornerRadiusDp: Float,
+    thumbnail: Bitmap? = null,
     content: @Composable BoxScope.((Bitmap, Int) -> Unit) -> Unit,
 ) {
     val saveWithPermission = rememberGallerySaver()
@@ -88,6 +89,7 @@ internal fun FullscreenImageDialog(
             } else {
                 FlyingViewerImage(
                     bitmap = flightBitmap,
+                    thumbnail = thumbnail,
                     origin = origin,
                     motion = motion,
                     cornerRadiusDp = cornerRadiusDp,

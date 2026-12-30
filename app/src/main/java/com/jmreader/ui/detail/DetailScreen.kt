@@ -25,7 +25,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import com.jmreader.ui.navigation.DetailCardInset
 import com.jmreader.ui.navigation.DetailCoverWidth
-import com.jmreader.ui.navigation.detailCoverReveal
+import com.jmreader.ui.navigation.stationaryCoverAlpha
 import com.jmreader.ui.theme.IosCardWhite
 import com.jmreader.ui.theme.IosFillGray
 import com.jmreader.ui.theme.IosHairline
@@ -431,7 +431,7 @@ internal fun DetailScreen(
                 }
             }
             if (flight != null && (state.loading || album != null)) {
-                MovingCover(flight, state.loading)
+                MovingCover(flight)
             }
         }
     }
@@ -471,7 +471,7 @@ private fun DetailLoadingSkeleton(
                         .aspectRatio(3f / 4f)
                         .graphicsLayer {
                             val progress = coverProgress?.value ?: 1f
-                            alpha = detailCoverReveal(progress)
+                            alpha = stationaryCoverAlpha(progress)
                         }
                         .clip(coverShape)
                         .background(IosFillGray)

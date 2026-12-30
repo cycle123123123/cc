@@ -3,6 +3,7 @@ package com.jmreader.ui.detail
 import android.graphics.Bitmap
 
 import androidx.compose.foundation.Image
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -81,7 +82,7 @@ import com.jmreader.ui.theme.MotionEaseOut
 
 
 import com.jmreader.ui.navigation.DetailCoverWidth
-import com.jmreader.ui.navigation.detailCoverReveal
+import com.jmreader.ui.navigation.stationaryCoverAlpha
 import com.jmreader.ui.navigation.DetailCardInset
 import androidx.compose.runtime.State
 import androidx.compose.ui.graphics.graphicsLayer
@@ -176,7 +177,17 @@ internal fun Header(
 ) {
     val coverShape = RoundedCornerShape(12.dp)
     val coverUrl = repo.coverUrl(album.id.toString())
+    val context = LocalContext.current
+    var original by remember(coverUrl) { mutableStateOf<Bitmap?>(null) }
+    var failed by remember(coverUrl) { mutableStateOf(false) }
+    LaunchedEffect(coverUrl) {
+        val request = ImageRequest.Builder(context).data(coverUrl).allowHardware(false).build()
+        val result = context.imageLoader.execute(request)
+        original = (result as? SuccessResult)?.drawable?.toBitmap()
+        failed = original == null
+    }
     var showCoverViewer by remember(album.id) { mutableStateOf(false) }
+    val viewerMotion = if (showCoverViewer) rememberViewerMotion { showCoverViewer = false } else null
     var coverBounds by remember(album.id) { mutableStateOf<ViewerOrigin?>(null) }
     var loadedCoverBitmap by remember(album.id) { mutableStateOf(coverBitmap) }
     // 只有記錄落在當前目錄裡（DetailScreen 已校驗）才進入續讀態
@@ -200,7 +211,7 @@ internal fun Header(
                 }
                 .graphicsLayer {
                     val progress = coverProgress?.value ?: 1f
-                    alpha = detailCoverReveal(progress)
+                    alpha = if ((viewerMotion?.progress ?: 0f) > 0f) 0f else stationaryCoverAlpha(progress)
                 }
                 .shadow(4.dp, coverShape, clip = false)
                 .clip(coverShape)
@@ -394,13 +405,14 @@ internal fun Header(
                 }
     }
 
-    if (showCoverViewer) {
+    if (viewerMotion != null) {
         CoverViewerDialog(
-            coverUrl = coverUrl,
+            original = original,
+            failed = failed,
             albumId = album.id,
             originBounds = coverBounds,
             placeholderBitmap = loadedCoverBitmap ?: coverBitmap,
-            onDismiss = { showCoverViewer = false },
+            motion = viewerMotion,
         )
     }
 }
@@ -617,31 +629,20 @@ internal fun SameAuthorSection(
 /** 封面全屏高清预览器：双指/双击缩放 + 一键或长按保存到相册。 */
 @Composable
 private fun CoverViewerDialog(
-    coverUrl: String,
+    original: Bitmap?,
+    failed: Boolean,
     albumId: Long,
     originBounds: ViewerOrigin?,
     placeholderBitmap: Bitmap?,
-    onDismiss: () -> Unit,
+    motion: ViewerMotion,
 ) {
-    val context = LocalContext.current
-    var bitmap by remember(coverUrl) { mutableStateOf<Bitmap?>(null) }
-    var failed by remember(coverUrl) { mutableStateOf(false) }
-    val motion = rememberViewerMotion(onDismiss)
-    val initialBitmap = remember { placeholderBitmap }
-    val activeBitmap = bitmap ?: initialBitmap
-    fun requestDismiss() = motion.dismiss(activeBitmap, originBounds)
-
-    LaunchedEffect(coverUrl, motion.showingImage) {
-        if (!motion.showingImage || bitmap != null) return@LaunchedEffect
-        failed = false
-        val req = ImageRequest.Builder(context)
-            .data(coverUrl)
-            .allowHardware(false)
-            .build()
-        val res = context.imageLoader.execute(req)
-        val bmp = (res as? SuccessResult)?.drawable?.toBitmap()
-        if (bmp != null) bitmap = bmp else failed = true
+    // Keep the same image geometry throughout entry, even if the original finishes loading mid-flight.
+    val initialBitmap = remember { original ?: placeholderBitmap }
+    var activeBitmap by remember { mutableStateOf(initialBitmap) }
+    LaunchedEffect(motion.showingImage, original) {
+        if (motion.showingImage && original != null) activeBitmap = original
     }
+    fun requestDismiss() = motion.dismiss(activeBitmap, originBounds)
 
     FullscreenImageDialog(
         motion = motion,
@@ -651,18 +652,22 @@ private fun CoverViewerDialog(
         pageNumber = 0,
         saveBitmap = activeBitmap,
         flightBitmap = initialBitmap,
+        thumbnail = placeholderBitmap,
         origin = originBounds,
         cornerRadiusDp = 12f,
     ) { save ->
-        if (activeBitmap != null) {
-            ZoomablePage(
-                bitmap = activeBitmap,
-                description = "作品封面",
-                onTap = { requestDismiss() },
-                onZoomChanged = {},
-                onLongPress = { save(it, 0) },
-                onTransform = { scale, pan -> motion.updateTransform(0, scale, pan) },
-            )
+        val displayed = activeBitmap
+        if (displayed != null) {
+            Crossfade(displayed, animationSpec = tween(140), label = "coverResolution") { image ->
+                ZoomablePage(
+                    bitmap = image,
+                    description = "作品封面",
+                    onTap = { requestDismiss() },
+                    onZoomChanged = {},
+                    onLongPress = { save(it, 0) },
+                    onTransform = { scale, pan -> motion.updateTransform(0, scale, pan) },
+                )
+            }
         } else if (failed) {
             Text(
                 text = "封面載入失敗",

@@ -26,6 +26,8 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -33,6 +35,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -91,9 +94,11 @@ internal data class ViewerOrigin(val bounds: Rect, val visibleBounds: Rect)
 internal fun LayoutCoordinates.viewerOrigin(): ViewerOrigin? {
     val visible = boundsInWindow()
     if (visible.isEmpty || !visible.isFinite) return null
-    val bounds = Rect(localToWindow(Offset.Zero), Size(size.width.toFloat(), size.height.toFloat()))
+    // The activity and dialog can have different window origins, including status bar insets.
+    val screenStart = localToScreen(Offset.Zero)
+    val bounds = Rect(screenStart, localToScreen(Offset(size.width.toFloat(), size.height.toFloat())))
     if (bounds.isEmpty || !bounds.isFinite) return null
-    return ViewerOrigin(bounds, visible)
+    return ViewerOrigin(bounds, visible.translate(screenStart - localToWindow(Offset.Zero)))
 }
 
 @Composable
@@ -149,15 +154,23 @@ internal fun ConfigureEdgeToEdgeDialogWindow() {
 @Composable
 internal fun FlyingViewerImage(
     bitmap: Bitmap?,
+    thumbnail: Bitmap?,
     origin: ViewerOrigin?,
     motion: ViewerMotion,
     cornerRadiusDp: Float,
 ) {
     val exit = motion.exit
     val flightBitmap = if (exit == null) bitmap else exit.bitmap
-    val source = if (exit == null) origin else exit.origin
+    val screenOrigin = if (exit == null) origin else exit.origin
     val image = remember(flightBitmap) { flightBitmap?.asImageBitmap() }
-    Canvas(Modifier.fillMaxSize()) {
+    val thumb = remember(thumbnail) { thumbnail?.asImageBitmap() }
+    var canvasPosition by remember { mutableStateOf(Offset.Zero) }
+    Canvas(Modifier.fillMaxSize().onGloballyPositioned {
+        canvasPosition = it.localToScreen(Offset.Zero)
+    }) {
+        val source = screenOrigin?.let {
+            ViewerOrigin(it.bounds.translate(-canvasPosition), it.visibleBounds.translate(-canvasPosition))
+        }
         val p = motion.progress.coerceIn(0f, 1f)
         val aspect = image?.let { it.width.toFloat() / it.height }
             ?: source?.bounds?.let { it.width / it.height } ?: 0.75f
@@ -174,24 +187,31 @@ internal fun FlyingViewerImage(
                 if (image == null) {
                     drawRect(IosFillGray, topLeft = frame.topLeft, size = frame.size)
                 } else {
-                    val imageSize = Size(image.width.toFloat(), image.height.toFloat())
-                    val imageScale = viewerCropScale(imageSize, frame)
-                    val imageLeft = frame.center.x - imageSize.width * imageScale / 2f
-                    val imageTop = frame.center.y - imageSize.height * imageScale / 2f
-                    withTransform({
-                        translate(imageLeft, imageTop)
-                        scale(imageScale, imageScale, pivot = Offset.Zero)
-                    }) {
-                        drawImage(
-                            image,
-                            dstSize = IntSize(image.width, image.height),
-                            alpha = if (source == null) p else 1f,
-                            filterQuality = FilterQuality.Low,
-                        )
+                    drawViewerImage(image, frame, if (source == null) p else 1f)
+                    // The server's portrait thumbnail can be a different crop of the original.
+                    if (source != null && thumb != null && thumbnail !== flightBitmap && p < 0.35f) {
+                        drawViewerImage(thumb, frame, 1f - p / 0.35f)
                     }
                 }
             }
         }
+    }
+}
+
+private fun DrawScope.drawViewerImage(image: ImageBitmap, frame: Rect, opacity: Float) {
+    val imageSize = Size(image.width.toFloat(), image.height.toFloat())
+    val imageScale = viewerCropScale(imageSize, frame)
+    val offset = frame.center - Offset(imageSize.width, imageSize.height) * (imageScale / 2f)
+    withTransform({
+        translate(offset.x, offset.y)
+        scale(imageScale, imageScale, pivot = Offset.Zero)
+    }) {
+        drawImage(
+            image,
+            dstSize = IntSize(image.width, image.height),
+            alpha = opacity,
+            filterQuality = FilterQuality.Low,
+        )
     }
 }
 
