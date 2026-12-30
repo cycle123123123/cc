@@ -21,12 +21,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -50,7 +50,7 @@ internal fun FullscreenImageDialog(
     pageNumber: Int,
     saveBitmap: Bitmap?,
     flightBitmap: Bitmap?,
-    origin: Rect?,
+    origin: ViewerOrigin?,
     cornerRadiusDp: Float,
     content: @Composable BoxScope.((Bitmap, Int) -> Unit) -> Unit,
 ) {
@@ -77,6 +77,7 @@ internal fun FullscreenImageDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         ConfigureEdgeToEdgeDialogWindow()
+        LaunchedEffect(motion) { motion.open() }
         Box(
             Modifier
                 .fillMaxSize()

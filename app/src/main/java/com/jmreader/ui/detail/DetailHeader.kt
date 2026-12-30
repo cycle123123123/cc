@@ -45,11 +45,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import android.graphics.drawable.BitmapDrawable
 import androidx.compose.ui.platform.LocalContext
@@ -179,7 +177,7 @@ internal fun Header(
     val coverShape = RoundedCornerShape(12.dp)
     val coverUrl = repo.coverUrl(album.id.toString())
     var showCoverViewer by remember(album.id) { mutableStateOf(false) }
-    var coverBounds by remember(album.id) { mutableStateOf<Rect?>(null) }
+    var coverBounds by remember(album.id) { mutableStateOf<ViewerOrigin?>(null) }
     var loadedCoverBitmap by remember(album.id) { mutableStateOf(coverBitmap) }
     // 只有記錄落在當前目錄裡（DetailScreen 已校驗）才進入續讀態
     val resuming = resumeChapter != null && onContinue != null
@@ -198,7 +196,7 @@ internal fun Header(
                 .width(DetailCoverWidth)
                 .aspectRatio(3f / 4f)
                 .onGloballyPositioned { coords ->
-                    if (coords.isAttached) coverBounds = coords.boundsInWindow()
+                    if (coords.isAttached) coverBounds = coords.viewerOrigin()
                 }
                 .graphicsLayer {
                     val progress = coverProgress?.value ?: 1f
@@ -621,7 +619,7 @@ internal fun SameAuthorSection(
 private fun CoverViewerDialog(
     coverUrl: String,
     albumId: Long,
-    originBounds: Rect?,
+    originBounds: ViewerOrigin?,
     placeholderBitmap: Bitmap?,
     onDismiss: () -> Unit,
 ) {
@@ -629,9 +627,12 @@ private fun CoverViewerDialog(
     var bitmap by remember(coverUrl) { mutableStateOf<Bitmap?>(null) }
     var failed by remember(coverUrl) { mutableStateOf(false) }
     val motion = rememberViewerMotion(onDismiss)
-    fun requestDismiss() = motion.dismiss()
+    val initialBitmap = remember { placeholderBitmap }
+    val activeBitmap = bitmap ?: initialBitmap
+    fun requestDismiss() = motion.dismiss(activeBitmap, originBounds)
 
-    LaunchedEffect(coverUrl) {
+    LaunchedEffect(coverUrl, motion.showingImage) {
+        if (!motion.showingImage || bitmap != null) return@LaunchedEffect
         failed = false
         val req = ImageRequest.Builder(context)
             .data(coverUrl)
@@ -642,7 +643,6 @@ private fun CoverViewerDialog(
         if (bmp != null) bitmap = bmp else failed = true
     }
 
-    val activeBitmap = bitmap ?: placeholderBitmap
     FullscreenImageDialog(
         motion = motion,
         requestDismiss = ::requestDismiss,
@@ -650,7 +650,7 @@ private fun CoverViewerDialog(
         fileId = albumId,
         pageNumber = 0,
         saveBitmap = activeBitmap,
-        flightBitmap = activeBitmap,
+        flightBitmap = initialBitmap,
         origin = originBounds,
         cornerRadiusDp = 12f,
     ) { save ->

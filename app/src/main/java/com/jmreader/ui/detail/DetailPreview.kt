@@ -37,11 +37,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -67,7 +65,7 @@ internal fun PreviewStrip(
     val chapterId = state.chapterId
     val thumbs = state.thumbs
     val bitmapsByPage = remember(thumbs) { thumbs.associate { (page, bitmap) -> page.page to bitmap } }
-    val slotBounds = remember(state) { mutableStateMapOf<Int, Rect>() }
+    val slotBounds = remember(state) { mutableStateMapOf<Int, ViewerOrigin>() }
     var viewer by remember(state) { mutableStateOf<Pair<List<PageImage>, Int>?>(null) }
     val scope = rememberCoroutineScope()
 
@@ -100,7 +98,10 @@ internal fun PreviewStrip(
                         .weight(1f)
                         .height(124.dp)
                         .onGloballyPositioned { coords ->
-                            if (page != null && coords.isAttached) slotBounds[page.page] = coords.boundsInWindow()
+                            if (page != null && coords.isAttached) {
+                                val origin = coords.viewerOrigin()
+                                if (origin != null) slotBounds[page.page] = origin else slotBounds.remove(page.page)
+                            }
                         }
                         .clip(shape)
                         .background(IosFillGray),
@@ -157,7 +158,7 @@ internal fun PreviewViewer(
     pages: List<PageImage>,
     initialIndex: Int,
     initialThumbs: Map<Int, Bitmap> = emptyMap(),
-    originBoundsForPage: (Int) -> Rect? = { null },
+    originBoundsForPage: (Int) -> ViewerOrigin? = { null },
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -166,10 +167,16 @@ internal fun PreviewViewer(
     var zoomed by remember { mutableStateOf(false) }
     val motion = rememberViewerMotion(onDismiss)
     val pager = rememberPagerState(initialPage = initialIndex, pageCount = { pages.size })
-    fun requestDismiss() = motion.dismiss(pager.currentPage)
 
     val currentPage = pages.getOrNull(pager.currentPage) ?: return
     val currentBitmap = loadedBitmaps[currentPage.page]
+    val currentThumb = initialThumbs[currentPage.page]
+    val origin = originBoundsForPage(currentPage.page)
+    fun requestDismiss() {
+        val index = pager.currentPage
+        val page = pages[index].page
+        motion.dismiss(loadedBitmaps[page] ?: initialThumbs[page], originBoundsForPage(page), index)
+    }
     FullscreenImageDialog(
         motion = motion,
         requestDismiss = ::requestDismiss,
@@ -177,8 +184,8 @@ internal fun PreviewViewer(
         fileId = chapterId,
         pageNumber = currentPage.page,
         saveBitmap = currentBitmap,
-        flightBitmap = currentBitmap ?: initialThumbs[currentPage.page],
-        origin = originBoundsForPage(currentPage.page),
+        flightBitmap = currentThumb,
+        origin = origin,
         cornerRadiusDp = 10f,
     ) { save ->
         HorizontalPager(
